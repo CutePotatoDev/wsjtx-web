@@ -1,0 +1,404 @@
+/* Main page: looks like the WSJT-X window. Colours follow the Qt style sheets. */
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+html { overflow-y: scroll; }
+body { margin: 0; background: #efefef; overflow-x: hidden; }
+#app { display: flex; flex-direction: column; background: #efefef; color: #111;
+  font: 11.5px "DejaVu Sans", Verdana, sans-serif; }
+
+.titlebar { position: relative; background: #d6d6d6; text-align: center; padding: 3px; font-weight: bold; }
+/* Out of the flow, so the title stays where it was. */
+.titlebar .tools { position: absolute; right: 4px; top: 50%; transform: translateY(-50%); display: flex;
+  align-items: center; font-weight: normal; }
+.titlebar a { padding: 0 8px; }
+#look, #uicfg { font: inherit; padding: 0 8px; cursor: pointer; color: #000; }
+#look, #uicfg { display: inline-flex; align-items: center; justify-content: center; }   /* text in the middle */
+#uicfg { margin-left: 6px; }
+#uicfg-panel { position: absolute; right: 4px; top: 100%; z-index: 15; display: flex; flex-direction: column; gap: 8px;
+  min-width: 260px; padding: 10px 12px; text-align: left; font-weight: normal; color: #111; background: #efefef;
+  border: 1px solid #666; border-radius: 6px; box-shadow: 0 8px 24px #0005; }
+#uicfg-panel label { display: flex; justify-content: space-between; align-items: center; gap: 14px; }
+#uicfg-panel select { font: inherit; height: 26px; min-width: 92px; }
+#uicfg-panel input { width: 18px; height: 18px; margin: 0; }
+#uicfg-panel button { font: inherit; height: 28px; cursor: pointer; }
+#uicfg-panel small { color: #555; }
+.ui-no-menu .menubar, .ui-no-waterfall .widegraph, .ui-no-bands .bands { display: none !important; }
+.narrow .titlebar { text-align: left; padding-left: 11px; }   /* room for the buttons */
+
+/* Wide Graph */
+.widegraph { border-bottom: 3px solid #999; }
+.scale { position: relative; height: 30px; background: #fff; border-bottom: 1px solid #000; }
+.scale input { position: absolute; left: 3px; top: 2px; margin: 0; }
+.scale i { position: absolute; bottom: 0; width: 1px; height: 5px; background: #000; font-style: normal; }
+.scale i.major { height: 10px; }
+.scale i span { position: absolute; bottom: 11px; transform: translateX(-50%); font-size: 13px; }
+.scale i:first-of-type span { transform: none; }   /* keep the edge label visible */
+.scale b { position: absolute; width: 17px; min-width: 5px; height: 8px; border: 2px solid; }
+.scale #tx-mark { border-color: #e00; border-bottom: 0; top: 11px; }
+.scale #rx-mark { border-color: #0a5; border-top: 0; top: 20px; }
+.plot { position: relative; overflow: hidden; height: 147px; background: #000; color: #789; display: flex; align-items: center; justify-content: center; }
+.plot canvas, #spectrum { display: block; width: 100%; }
+#fall { height: 210px; align-self: flex-start; }
+#spectrum { height: 63px; background: #000080; }
+.bar { position: absolute; top: 0; bottom: 0; width: 1px; pointer-events: none; }
+.bar.rx { background: #0f0; }
+.bar.tx { background: #f00; }
+.bar.hover { background: #fff; }
+.plot, #spectrum, .scale { user-select: none; -webkit-touch-callout: none; touch-action: manipulation; }
+.pick, .toggles { display: none; }
+/* Narrow screens: Waterfall settings and Tune side by side, panels below. */
+.narrow .toggles { display: flex; gap: 6px; margin: 6px 11px 0; }
+.narrow .toggles button { flex: 1 1 0; min-width: 0; height: 22px; color: #000;
+  border-color: #666; cursor: pointer; touch-action: manipulation; }
+.narrow .toggles button::after { content: " \25BE"; }
+.narrow .toggles button[aria-expanded="true"]::after { content: " \25B4"; }
+.narrow .toggles button[aria-expanded="true"] { font-weight: bold; }
+/* Both panels folded: as much space below the buttons as above them. */
+.narrow .toggles:not(:has([aria-expanded="true"])) { margin-bottom: 6px; }
+#freq-tip { position: fixed; z-index: 5; background: #ffffdc; color: #000; border: 1px solid #555;
+  padding: 1px 6px; font: 12px sans-serif; pointer-events: none; }
+.graph-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; padding: 3px 8px; }
+.col { display: flex; flex-direction: column; gap: 3px; }
+.row { display: flex; align-items: center; gap: 4px; }
+.sep { border-left: 1px solid #bbb; padding-left: 8px; }
+.graph-controls .spin, .graph-controls .combo { position: static; min-width: 96px; height: 22px; }
+.graph-controls .row .combo { min-width: 54px; }
+.graph-controls .spin { gap: 4px; padding-right: 1px; justify-content: space-between; }
+.graph-controls .spin::after { content: none; }
+.graph-controls input[type=number] { width: 52px; height: 100%; border: 0; padding: 0; font: inherit;
+  text-align: right; background: transparent; color: inherit; }
+.graph-controls select { font: inherit; height: 22px; min-width: 96px; border: 1px solid #bbb;
+  border-radius: 3px; background: #fff; color: inherit; }
+.graph-controls .row select { min-width: 54px; }
+.graph-controls .range { height: 22px; }
+/* As tall as the buttons lower down (22px); narrow screens set their own. */
+.graph-controls button, .graph-controls label { height: 22px; }
+.graph-controls input[type=range] { width: 90px; margin: 0; height: 14px; }
+.graph-controls .step { display: none; }
+.graph-controls .spin.pair { display: none; }   /* narrow screens use these */
+
+
+.menubar { display: flex; flex-wrap: wrap; padding: 2px 4px; border-bottom: 1px solid #ccc; }
+.menubar span { padding: 2px 7px; color: #777; }
+.menubar { position: relative; }
+.menubar > button { font: inherit; padding: 2px 7px; border: 0; background: none; border-radius: 3px; }
+.menubar > button:not(:disabled) { color: #000; }
+.menubar > button[aria-expanded="true"] { background: #cde; }
+.dropdown { position: absolute; z-index: 10; min-width: 210px; max-height: 70vh; overflow: auto;
+  display: flex; flex-direction: column; padding: 3px; background: #fff; border: 1px solid #888;
+  border-radius: 4px; box-shadow: 0 6px 18px #0004; }
+.dropdown button { flex: 0 0 auto; font: inherit; text-align: left; border: 0; border-radius: 3px;
+  background: none; padding: 5px 10px; color: #000; white-space: pre; }
+.dropdown button.sub { padding-left: 34px; }
+.dropdown hr { width: 100%; margin: 3px 0; border: 0; border-top: 1px solid #ccc; }
+.dropdown button:disabled { color: #999; }
+.dropdown button:not(:disabled):hover { background: #cde; cursor: pointer; }
+
+/* Settings of the mode; empty, and gone, in FT8 */
+.modebar { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 6px 12px;
+  padding: 3px 11px; }
+.modebar[hidden] { display: none; }
+.modebar label { display: flex; align-items: center; gap: 4px; }
+.modepair { display: flex; align-items: center; gap: 4px; }
+.modespin { display: flex; align-items: center; border: 1px solid #999; border-radius: 4px; background: #fff; }
+.modespin span { min-width: 88px; padding: 0 6px; text-align: center; white-space: pre; }
+.modespin button { font: inherit; width: 28px; height: 22px; padding: 0; }
+#fast-note { position: absolute; inset: 0; z-index: 2; display: flex; align-items: center;
+  justify-content: center; padding: 0 12px; text-align: center; background: #fff; color: #333; }
+#fast-note[hidden] { display: none; }
+.widegraph:has(#fast-note:not([hidden])) #spectrum { visibility: hidden; }
+
+/* Message tabs: 1 (messages) and 3 (band hopping) */
+#tab1 { left: 0; top: 0; }
+#tab1 > * { position: absolute; }
+#tab1 button { touch-action: manipulation; }     /* two taps: a double click, no zoom */
+.tab[data-tab] { cursor: pointer; }
+.tab.unused { color: #999; }
+.macros { display: flex; align-items: center; justify-content: center; font-size: 11px; }
+.macros select { position: absolute; inset: 0; width: 100%; opacity: 0; }
+#tx5 { padding-right: 22px; }
+.hopping { display: grid; grid-template-columns: 52px 52px 82px 1fr; grid-template-rows: repeat(9, 1fr);
+  align-items: center; column-gap: 4px; }
+.hopping[hidden] { display: none; }
+.hopping label { display: flex; align-items: center; gap: 3px; white-space: nowrap; }
+.hopping input[type=checkbox] { margin: 0; }
+.hopping .qrg input[type=number] { width: 100%; min-width: 0; height: 21px; font: inherit; padding: 0 3px; border: 1px solid #999;
+  border-radius: 3px; }
+.hopping button { height: 23px; }
+.hopping button.on, .hopping button.on:not(:disabled) { background: #f00; color: #fff; }
+
+/* Power slider: upright, full power at the top, filled from the bottom up to the
+   knob. A drag along it moves it, not the page. */
+#pwr { writing-mode: vertical-lr; direction: rtl; margin: 0; touch-action: none; cursor: pointer; }
+#pwr:disabled { cursor: default; }
+#pwr-level { text-align: center; line-height: 1.2; font-variant-numeric: tabular-nums; }
+
+/* Decode lists */
+.lists { flex: 1 0 230px; display: grid; grid-template-columns: 1fr 1fr;
+  grid-template-rows: minmax(0, 1fr); gap: 4px; padding: 2px 11px; min-height: 0; }
+.lists section { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+.title { text-align: center; padding: 4px; font-size: 12.5px; }
+.title small { color: #666; }
+.headings, .decodes { font: var(--ui-font, 12px) "DejaVu Sans Mono", "Courier New", monospace; white-space: pre; }
+.headings { background: #a9a9a9; padding: 3px 5px; overflow: hidden; }
+.decodes { flex: 1 1 0; background: #fff; border: 1px solid #bbb; overflow: auto; padding: 4px 3px;
+  overflow-anchor: none; }   /* app.js keeps the place itself */
+/* One column as wide as the longest line (or the list), so every line's colour
+   reaches the far end when scrolled sideways. */
+.decodes { display: grid; grid-template-columns: minmax(max-content, 1fr); align-content: start; }
+.decodes div { padding: 0 2px; }
+/* Until the history arrives after a reload. */
+.loading .decodes:empty::before { content: "Loading history\2026"; color: #555; padding: 0 4px; }
+.loading #plot-note { visibility: hidden; }
+.loading .plot::before { content: "Loading history\2026"; color: #aaa; position: absolute; }
+
+/* Buttons: disabled ones have no function yet, or WSJT-X is offline. */
+button { font: inherit; color: #555; background: linear-gradient(#fdfdfd, #e9e9e9);
+  border: 1px solid #aaa; border-radius: 3px; padding: 0; }
+.bands { display: grid; grid-template-columns: repeat(13, 1fr); gap: 3px; padding: 6px 11px 0; }
+.bands button { height: 21px; }
+.bands button.on:not(:disabled), .bands button.on { background: #0f0; color: #000; }
+.combo.band { position: absolute; }
+.combo.band select { position: absolute; inset: 0; width: 100%; opacity: 0; cursor: pointer; }
+.buttons { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 7px 11px 4px; }
+.buttons button { flex: 1 0 62px; height: 22px; }
+label { display: flex; align-items: center; gap: 3px; white-space: nowrap; }
+label input { margin: 0 1px 0 0; }
+
+/* Control area: two blocks with the original pixel positions. */
+.controls { display: flex; flex-wrap: wrap; justify-content: center; }
+.block { position: relative; height: 245px; }
+.block.left { width: 505px; }
+.block.right { width: 375px; }
+.block > * { position: absolute; }
+.block input[type=radio] { margin: 0; }
+.field { background: #fff; border: 1px solid #bbb; border-radius: 3px; padding: 3px 5px;
+  white-space: pre; overflow: hidden; }
+.spin, .combo { background: #fff; border: 1px solid #bbb; border-radius: 3px; display: flex;
+  align-items: center; padding: 0 5px; white-space: pre; }
+.spin { justify-content: center; }
+.spin::after { content: "\25B4\A\25BE"; white-space: pre; font-size: 7px; line-height: 8px;
+  margin-left: auto; padding-left: 5px; color: #777; }
+.combo::after { content: "\25BE"; margin-left: auto; color: #555; }
+/* Radio status lamp: a button, coloured also while it cannot be pressed. */
+.block button.lamp { border-radius: 50%; padding: 0; background: #999; border: 1px solid #666;
+  color: #000; font-weight: bold; }
+.block button.lamp.ok { background: #0f0; }
+.block button.lamp.warning { background: #ffa500; }
+.block button.lamp.error { background: #f00; color: #fff; }
+.dial { background: #000; color: #ff3; font-size: 20px; display: flex; align-items: center; justify-content: center; }
+.utc { background: #000; color: #ff3; font-size: 16px; line-height: 23px; text-align: center; padding-top: 7px; }
+.meter { border: 1px solid #bbb; }
+#meter-bar { position: absolute; left: 4px; width: 13px; bottom: 31px; height: 0; text-decoration: none; }
+#meter-peak { position: absolute; left: 4px; width: 0; height: 0; text-decoration: none;
+  border-top: 4px solid transparent; border-bottom: 4px solid transparent; border-left: 13px solid #000; }
+.meter i, .meter b { position: absolute; font-style: normal; font-weight: normal; }
+.meter::before { content: ""; position: absolute; left: 18px; top: 15px; bottom: 28px; border-left: 1px solid #000; }
+.dxlabel { background: #9fafd5; display: flex; align-items: center; justify-content: center; }
+.block button.mode.on { background: #0f0; color: #000; }
+.pane { background: #fafafa; border: 1px solid #bbb; border-radius: 3px; }
+.tab { border: 1px solid #aaa; border-radius: 8px 0 0 8px; display: flex; align-items: center;
+  justify-content: center; background: #e4e4e4; }
+.tab.on { background: #fafafa; border-right: 0; }
+
+/* Status bar */
+.statusbar { display: flex; flex-wrap: wrap; gap: 5px; padding: 3px 2px; border-top: 1px solid #ccc; }
+.statusbar > * { border: 1px solid #bbb; padding: 2px 8px; min-width: 40px; text-align: center; }
+#state.rx { background: #0f0; }
+#state.tx { background: #ff3; }
+#mode { background: #ff6ec7; }
+#mode:empty, #state:empty { background: transparent; }
+#link.good { background: #cfc; }
+#traffic { min-width: 17ch; font-variant-numeric: tabular-nums; white-space: pre; }
+#link.bad, #watchdog { background: #d00; color: #fff; }
+#log-toggle { margin-left: auto; color: #111; cursor: pointer; }
+/* Period progress bar: in the status bar, as in WSJT-X ... */
+.progress { position: relative; overflow: hidden; background: #fff; }
+.progress i { position: absolute; left: 0; top: 0; bottom: 0; width: 0; background: #3daee9; }
+.statusbar .progress { margin-left: auto; width: 200px; padding: 2px 0; }
+.progress span { position: relative; }
+.progress span::before { content: "\200b"; }     /* the usual height when empty */
+.statusbar .progress ~ #log-toggle { margin-left: 0; }
+.progress.strip { display: none; }
+/* ... on narrow screens a thin strip under Rx Frequency instead */
+.narrow .statusbar .progress { display: none; }
+.narrow .statusbar .progress ~ #log-toggle { margin-left: auto; }
+.narrow .progress.strip { display: block; flex: none; height: 5px; margin-top: 2px; border-radius: 3px;
+  background: #ccc; }
+#log { background: #fff; }
+.log-bar { display: flex; align-items: center; gap: 6px; padding: 4px 2px; }
+.log-bar input { flex: 1; min-width: 0; max-width: 340px; height: 26px; font: inherit; padding: 2px 8px; }
+#log-found { white-space: nowrap; }
+#log-download { margin-left: auto; height: 26px; padding: 0 12px; white-space: nowrap; }
+.narrow .log-bar input { font-size: 16px; }   /* phones zoom into smaller text */
+#log-scroll { max-height: 150px; overflow: auto; }
+#log table { width: 100%; border-collapse: collapse; font-family: "DejaVu Sans Mono", monospace; }
+#log th, #log td { text-align: left; padding: 1px 8px; white-space: nowrap; }
+#log th { position: sticky; top: 0; background: #fff; }
+#log-older { display: block; margin: 4px auto; }
+#log input[type=checkbox] { margin: 0; vertical-align: middle; }
+#logged tr { cursor: pointer; }
+#logged tr.selected { background: #cde4ff; }
+.narrow #log input[type=checkbox] { width: 16px; height: 16px; }
+.narrow #log table { font-size: 11px; }
+.narrow #log th, .narrow #log td { padding: 1px 3px; }
+
+#enable-tx.on, button[data-action=tuneButton].on { background: #f00; color: #fff; }
+button[data-action=monitorButton].on { background: #0f0; color: #000; }
+button[data-action=DecodeButton].on { background: #0ff; color: #000; }
+
+/* Log QSO dialog */
+#log-dialog, #rig-dialog { position: fixed; inset: 0; z-index: 20; background: #0008; display: flex;
+  align-items: flex-start; justify-content: center; overflow: auto; padding: 24px 10px;
+  font: 14px "DejaVu Sans", Verdana, sans-serif; color: #111; }
+#log-dialog form, #rig-dialog .box { background: #efefef; border: 1px solid #666; border-radius: 6px; padding: 12px;
+  width: 100%; max-width: 460px; box-shadow: 0 8px 30px #0006; }
+#log-dialog h2, #rig-dialog h2 { margin: 0 0 10px; font-size: 15px; text-align: center; }
+#log-dialog .fields { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+#log-dialog label { flex-direction: column; align-items: stretch; gap: 2px; min-width: 0; }
+#log-dialog label.wide { grid-column: 1 / -1; }
+#log-dialog input { font: inherit; font-size: 16px; min-width: 0; width: 100%; padding: 3px 6px;
+  border: 1px solid #999; border-radius: 3px; background: #fff; color: #000; }
+#log-dialog input[readonly] { background: #ddd; font-size: 13px; height: 27px; }   /* whole date fits */
+#log-dialog .answer, #rig-dialog .answer { display: flex; gap: 8px; margin-top: 12px; }
+#log-dialog .answer button, #rig-dialog .answer button { flex: 1; height: 32px; font-size: 14px; }
+#rig-dialog { z-index: 30; }
+#rig-dialog p { margin: 0 0 10px; text-align: center; }
+#rig-dialog pre { margin: 0; max-height: 40vh; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere;
+  font-size: 12px; background: #fff; border: 1px solid #999; border-radius: 3px; padding: 6px; }
+#rig-dialog .answer { flex-wrap: wrap; }
+#rig-dialog .answer button { min-width: 126px; }   /* "Configurations..." fits */
+.stale .decodes, .stale .controls { opacity: 0.5; }
+
+/* Controls */
+button:not(:disabled) { color: #000; border-color: #666; cursor: pointer; }
+button:not(:disabled):active { background: #ccc; }
+input.field { font: inherit; color: #000; text-transform: uppercase; min-width: 0; }
+input.field:disabled { color: #333; background: #f6f6f6; }
+#dx_grid { text-transform: none; }
+#notice { background: #ffe9a8; padding: 4px 10px; }
+.can-control .decodes div { cursor: pointer; }
+.decodes div { touch-action: manipulation; user-select: none; }
+.can-control .scale, .can-control .plot, .can-control #spectrum { cursor: crosshair; }
+#halt:not(:disabled) { font-weight: bold; border-color: #b00; }
+button.mode.on:not(:disabled), .block button.mode.on { background: #0f0; }
+
+
+/* Narrow screens: waterfall settings fold away, with room for a finger. */
+.narrow .graph-controls { display: none; }
+.narrow .graph-controls.open { display: grid; grid-template-columns: 1fr 1fr; gap: 6px;
+  padding: 6px 11px; }
+.narrow .graph-controls .col { display: contents; }
+.narrow .graph-controls .sep > * { border: 0; }
+/* Phone: as tall as the buttons lower down (22px), in the same text size. */
+.narrow .graph-controls label, .narrow .graph-controls .row { min-height: 22px; gap: 6px; }
+.narrow .graph-controls input[type=checkbox] { width: 16px; height: 16px; }
+.narrow .graph-controls .spin, .narrow .graph-controls select { height: 22px; min-width: 0; }
+.narrow .graph-controls .spin { padding: 0 0 0 10px; }
+.narrow .graph-controls .spin span { margin-right: auto; }
+.narrow .graph-controls .step { display: block; width: 36px; height: 20px; font-size: 15px; line-height: 16px; }
+.narrow .graph-controls input[type=number] { width: 44px; text-align: center; -moz-appearance: textfield; appearance: textfield; }
+.narrow .graph-controls input[type=number]::-webkit-inner-spin-button { appearance: none; margin: 0; }
+.narrow .graph-controls .row select { flex: 1; }
+.narrow .graph-controls .row button { flex: 1; height: 22px; }
+/* Gains and zeros: - and + like the other numbers, instead of sliders. */
+.narrow .graph-controls .range { display: none; }
+.narrow .graph-controls .spin.pair { display: flex; }
+.narrow .graph-controls .pair span { white-space: nowrap; }
+
+/* Same spacing as the waterfall settings: 6px above, between and below. */
+.narrow .pick { display: flex; flex-direction: column; margin: 0 11px; }
+/* As tall as the buttons lower down, in the same text size. */
+.narrow .pick button { height: 22px; color: #000; border-color: #666; cursor: pointer;
+  touch-action: manipulation; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
+.narrow .pick button:disabled { color: #777; }
+.drag-sets, .tune-row, .quick { display: flex; align-items: center; gap: 6px; }
+.drag-sets button, .quick button { flex: 1; }
+.narrow .pick button[aria-pressed="true"] { font-weight: bold; box-shadow: inset 0 0 0 2px #000; }
+.narrow .pick button[data-pick=rx][aria-pressed="true"] { background: #6f6; }
+.narrow .pick button[data-pick=tx][aria-pressed="true"] { background: #f66; }
+.narrow .pick button[data-pick=both][aria-pressed="true"] { background: #ff6; }
+#tune { display: flex; flex-direction: column; gap: 6px; padding: 6px 0; }
+.zoom { display: block; width: 100%; height: 84px; background: #000; border-radius: 4px;
+  touch-action: pan-y; cursor: crosshair; user-select: none; -webkit-touch-callout: none; }
+.tune-row b { width: 26px; padding: 3px 0; text-align: center; border-radius: 4px; }
+.tune-row.rx b { background: #6f6; color: #000; }
+.tune-row.tx b { background: #f66; color: #000; }
+.tune-row button { flex: 1 1 0; min-width: 0; padding: 0; }
+.tune-row input { flex: 1.5 1 0; min-width: 0; height: 22px; text-align: center; font: inherit;
+  border: 1px solid #666; border-radius: 4px; -moz-appearance: textfield; appearance: textfield; }
+.tune-row input::-webkit-inner-spin-button { appearance: none; margin: 0; }
+/* While choosing: a large readout that the finger does not cover. */
+#pick-readout { position: fixed; z-index: 10; transform: translateX(-50%); pointer-events: none;
+  white-space: pre; padding: 8px 16px; border: 2px solid #000; border-radius: 8px;
+  font: bold 24px sans-serif; color: #000; }
+#pick-readout.rx { background: #6f6; }
+#pick-readout.tx { background: #f66; }
+#pick-readout.both { background: #ff6; }
+/* Vertical swipes still scroll the page; sideways ones choose a frequency. */
+.narrow .plot, .narrow #spectrum, .narrow .scale { touch-action: pan-y; }
+
+/* Narrow screens (class set by app.js): stack the two decode lists. */
+.narrow .lists { grid-template-columns: 1fr; grid-template-rows: none; grid-auto-rows: auto; flex: none; }
+.narrow .bands { grid-template-columns: repeat(7, 1fr); }
+/* Easier to read on a phone; the column headings keep step with the lines. */
+.narrow .headings, .narrow .decodes { font-size: var(--ui-font, 15px); }
+.narrow .decodes div { line-height: var(--ui-line, 21px); }
+/* Whole lines (12 unless chosen in "UI cfg") when at the newest one: the lines, the
+   bottom padding, the border. */
+.narrow .decodes { flex: none; box-sizing: border-box;
+  height: calc(var(--ui-lines, 12) * var(--ui-line, 21px) + 4px + 2px); }
+
+/* Settings window */
+#settings-dialog { position: fixed; inset: 0; z-index: 25; background: #0008; display: flex;
+  align-items: center; justify-content: center; padding: 8px; font: 13px "DejaVu Sans", Verdana, sans-serif; color: #111; }
+#settings-dialog .box { position: relative; display: flex; flex-direction: column; width: 100%; max-width: 820px;
+  height: 100%; max-height: 720px; background: #efefef; border: 1px solid #666; border-radius: 6px; padding: 10px; }
+#settings-dialog h2 { margin: 0 0 8px; font-size: 15px; text-align: center; }
+#settings-tabs { display: flex; flex-wrap: wrap; gap: 3px; margin-bottom: 6px; }
+#settings-tabs button { height: 24px; padding: 0 8px; }
+#settings-tabs button.on { background: #cde; color: #000; font-weight: bold; }
+#settings-page { flex: 1; min-height: 0; overflow: auto; background: #f7f7f7; border: 1px solid #bbb;
+  border-radius: 3px; padding: 6px 8px; }
+#settings-page .row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; margin: 4px 0; }
+#settings-page .row > fieldset { flex: 1 1 220px; }
+#settings-page fieldset { min-width: 0; margin: 2px 0; border: 1px solid #bbb; border-radius: 4px; padding: 4px 8px; }
+#settings-page legend { font-weight: bold; padding: 0 4px; }
+#settings-page .row > select, #settings-page .row > input[type=text] { flex: 1 1 140px; }
+#settings-page input[type=text], #settings-page input[type=number], #settings-page select { font: inherit; height: 24px;
+  min-width: 0; max-width: 100%; border: 1px solid #999; border-radius: 3px; padding: 0 4px; background: #fff; color: #000; }
+#settings-page input[type=number] { width: 90px; }
+#settings-page input:disabled, #settings-page select:disabled { background: #e4e4e4; color: #777; }
+#settings-page label { display: flex; align-items: center; gap: 5px; }
+#settings-page .unit { display: flex; align-items: center; gap: 3px; white-space: pre; }
+#settings-page button { height: 24px; padding: 0 10px; }
+#settings-page .note { color: #666; }
+#settings-dialog .answer { display: flex; gap: 8px; margin-top: 8px; }
+#settings-dialog .answer button { flex: 1; height: 30px; font-size: 14px; }
+#settings-message { position: absolute; inset: 0; background: #0006; display: flex; align-items: center;
+  justify-content: center; padding: 20px; }
+#settings-message > div { background: #efefef; border: 1px solid #666; border-radius: 6px; padding: 14px; min-width: 240px; }
+#settings-message h3 { margin: 0 0 8px; font-size: 14px; }
+#settings-message p { margin: 4px 0; white-space: pre-wrap; }
+@media (max-width: 600px) { #settings-page input[type=checkbox], #settings-page input[type=radio] { width: 18px; height: 18px; } }
+/* long texts wrap, so that narrow screens never scroll sideways */
+#settings-page label, #settings-page .name, #settings-page .unit, #settings-page button { white-space: normal;
+  min-width: 0; max-width: 100%; }
+#settings-page button { height: auto; min-height: 24px; }
+#settings-page .row > * { min-width: 0; max-width: 100%; }
+@media (max-width: 600px) { #settings-page .row > input[type=text], #settings-page .row > select { flex-basis: 100px; } }
+
+/* Decode highlighting */
+#settings-page .highlights { flex: 1 1 100%; display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+#settings-page .highlight { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
+  gap: 4px 10px; padding: 2px 0; border-bottom: 1px solid #ddd; }
+#settings-page .highlight > label { flex: 1 1 190px; }
+#settings-page .highlight .sample { flex: 1; padding: 3px 6px; border-radius: 3px; border: 1px solid #ccc;
+  font-family: "DejaVu Sans Mono", "Courier New", monospace; font-size: 12px; }
+#settings-page .highlight .tools { display: flex; align-items: center; gap: 4px; }
+#settings-page .highlight .colour { gap: 3px; }
+#settings-page .highlight input[type=color] { width: 36px; height: 24px; padding: 1px; border: 1px solid #999;
+  border-radius: 3px; background: #fff; }
+#settings-page .highlight input[type=color].unset { opacity: 0.35; }
+#settings-page .highlight button { width: 26px; min-width: 26px; padding: 0; }
+#settings-page .highlight button.unset { margin-right: 6px; }

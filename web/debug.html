@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>WSJT-X Web Debug</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+  <header>
+    <strong>Debug</strong>
+    <span id="link" class="badge bad">Connecting…</span>
+    <a href="/">Back</a>
+  </header>
+  <main>
+    <section>
+      <h2>WSJT-X screen</h2>
+      <div class="buttons">
+        <button id="shoot">Take screenshot</button>
+        <a id="open" target="_blank" hidden>Open full size</a>
+        <span id="shot-info"></span>
+      </div>
+      <img id="shot" alt="WSJT-X screenshot" hidden>
+    </section>
+    <section>
+      <h2>Raw UDP <small>(last 300; select a row for decoded fields and hex)</small></h2>
+      <div class="buttons">
+        <button id="pause">Pause</button>
+        <button id="wipe">Clear view</button>
+        <label>Type <select id="filter"><option value="">All</option></select></label>
+      </div>
+      <div class="scroll tall" id="raw-scroll">
+        <table><thead><tr><th>#</th><th>Time</th><th>Dir</th><th>Type</th><th>Bytes</th><th>Summary</th></tr></thead>
+        <tbody id="raw"></tbody></table>
+      </div>
+      <pre id="detail">No message selected.</pre>
+    </section>
+  </main>
+  <script src="/static/common.js"></script>
+  <script src="/static/debug.js"></script>
+</body>
+</html>

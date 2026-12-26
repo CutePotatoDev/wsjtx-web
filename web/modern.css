@@ -1,0 +1,119 @@
+/* Optional modern look, layered over gui.css: a light theme in soft warm tones
+   (no pure white surfaces) with dark text for clear contrast. Colours, corners
+   and fonts only: nothing here moves or resizes a control.
+   Switch off with the "Classic look" button, or remove its <link> in index.html. */
+
+:root { color-scheme: light;
+  --page: #e8e6e1; --panel: #dfddd7; --well: #f1efea; --button: #f1efea;
+  --edge: #6d6a63; --soft-edge: #b6b2a9; --ink: #111; --dim: #55524c; --blue: #0b57c2; }
+
+html, body { background: var(--page); }
+#app { background: var(--page); color: var(--ink);
+  font-family: system-ui, -apple-system, "Segoe UI", Roboto, "DejaVu Sans", sans-serif; }
+.titlebar { background: #2f3b4c; color: #f1efea; font-weight: 600; padding: 4px; }
+
+/* Waterfall area */
+.widegraph { border-bottom: 1px solid var(--soft-edge); background: var(--panel); }
+.scale { background: var(--panel); color: var(--ink); border-bottom-color: var(--edge); }
+.scale i { background: var(--dim); }
+.plot { background: #000; color: var(--dim); }
+.sep { border-left-color: var(--soft-edge); }
+
+.titlebar a { color: #cfe0ff; text-decoration: none; }   /* readable on the dark bar */
+.titlebar a:hover { text-decoration: underline; }
+
+.menubar { background: var(--panel); border-bottom-color: var(--soft-edge); }
+.menubar span { color: var(--dim); }
+
+.modespin { background: var(--well); border-color: var(--edge); }
+.modespin button { border: 0; background: var(--button); }
+#fast-note { background: var(--well); color: var(--ink); }
+
+/* Decode lists */
+.title { font-weight: 600; }
+.title small { color: var(--dim); }
+.headings { background: var(--button); border-radius: 6px 6px 0 0; }
+.decodes { background: var(--well); border-color: var(--soft-edge); border-radius: 0 0 6px 6px; }
+/* Line colours of Band Activity and Rx Frequency stay as in gui.css (WSJT-X). */
+.decodes div { border-radius: 2px; }
+.can-control .decodes div:hover { box-shadow: inset 0 0 0 1px var(--blue); }
+
+/* Buttons and fields */
+button, #look { background: transparent; color: var(--dim); border-color: var(--soft-edge); border-radius: 5px; }
+button:not(:disabled), #look { background: var(--button); color: var(--ink); border-color: var(--edge); }
+#look, #uicfg { border-radius: 999px; }   /* rounded as the status bar; height as before */
+button:not(:disabled):hover { background: #dbe6f7; border-color: var(--blue); }
+button:not(:disabled):active { background: #c3d6f2; }
+button:focus-visible, input:focus-visible { outline: 2px solid var(--blue); outline-offset: 1px; }
+#halt:not(:disabled) { background: #f4dcd9; border-color: #b3261e; color: #8c1710; }
+#halt:not(:disabled):hover { background: #b3261e; color: #f1efea; }
+#enable-tx.on, button[data-action=tuneButton].on { background: #d92d36; border-color: #ff6a72; color: #fff; }
+
+.field, .spin, .combo { background: var(--well); color: var(--ink); border-color: var(--soft-edge); border-radius: 5px; }
+.spin::after, .combo::after { color: var(--dim); }
+input.field:not(:disabled) { background: var(--well); color: var(--ink); border-color: var(--edge); }
+input.field:not(:disabled):focus { border-color: var(--blue); }
+input.field:disabled { background: var(--panel); color: var(--dim); }
+input::placeholder { color: var(--dim); }
+
+/* Radio panel */
+.dial, .utc { background: #000; color: #ffe45c; border: 1px solid var(--soft-edge); border-radius: 6px;
+  font-variant-numeric: tabular-nums; }
+.dial { font-weight: 600; }
+.block button.lamp, .block button.lamp:hover { background: var(--soft-edge); border-color: var(--edge); color: #04200d; }
+.block button.lamp.ok, .block button.lamp.ok:hover { background: #2fd566; border-color: #22b454; }
+.block button.lamp.warning, .block button.lamp.warning:hover { background: #f5a623; border-color: #c47f0c; }
+.block button.lamp.error, .block button.lamp.error:hover { background: #d92d36; border-color: #a61e26; color: #fff; }
+.meter { background: var(--well); border-color: var(--soft-edge); border-radius: 6px; }
+.meter::before { border-left-color: var(--dim); }
+.dxlabel { background: #9fb1da; color: #111; border-radius: 5px; font-weight: 600; }
+.block button.mode.on, button.mode.on:not(:disabled) { background: #2fd566; border-color: #2fd566; color: #04200d; }
+.pane { background: var(--panel); border-color: var(--soft-edge); border-radius: 6px; }
+.tab { background: var(--well); border-color: var(--soft-edge); }
+.tab.on { background: var(--panel); }
+
+.hopping .qrg input[type=number] { background: var(--well); color: var(--ink); border-color: var(--soft-edge); }
+.hopping button.on, .hopping button.on:not(:disabled) { background: #d92d36; border-color: #a61e26; color: #fff; }
+
+/* Status bar */
+.statusbar { background: var(--panel); border-top-color: var(--soft-edge); padding: 4px; }
+.statusbar > * { border-color: var(--soft-edge); border-radius: 999px; }
+#state.rx { background: #2fd566; color: #04200d; }
+#state.tx { background: #f2d43d; color: #14120a; font-weight: 600; }
+#mode { background: #e866b8; color: #230317; }
+#mode:empty, #state:empty { background: transparent; }
+#link.good { background: #b9e6c1; color: #0b3d1a; }
+#link.bad, #watchdog { background: #c4262f; border-color: #c4262f; color: #fff; }
+#log-toggle { color: var(--ink); }
+.progress { background: var(--well); }
+.narrow .progress.strip { background: var(--soft-edge); }
+#log { background: var(--well); border-top: 1px solid var(--soft-edge); }
+#log th { background: var(--well); }
+#log-search { background: var(--well); color: var(--ink); border: 1px solid var(--soft-edge); border-radius: 5px; }
+#notice { background: #f2d43d; color: #14120a; }
+
+/* Waterfall settings */
+.graph-controls select { background: var(--well); border-color: var(--soft-edge); border-radius: 5px; }
+.graph-controls input { accent-color: var(--blue); }
+.tune-row input { background: var(--well); color: var(--ink); }
+.bands button.on, .bands button.on:not(:disabled), .bands button.on:hover { background: #2fd566; border-color: #22b454; color: #06240f; }
+button[data-action=monitorButton].on, button[data-action=monitorButton].on:hover { background: #2fd566; border-color: #22b454; color: #06240f; }
+button[data-action=DecodeButton].on, button[data-action=DecodeButton].on:hover { background: #4fdbe6; border-color: #2bb8c4; color: #04262a; }
+#log-dialog form { background: var(--panel); }
+#log-dialog input { background: var(--well); border-color: var(--soft-edge); }
+#rig-dialog .box { background: var(--panel); }
+#rig-dialog pre { background: var(--well); border-color: var(--soft-edge); }
+.menubar > button, .menubar > button:disabled { background: none; border: 0; }
+.menubar > button:not(:disabled) { background: none; color: var(--ink); }
+.menubar > button:not(:disabled):hover, .menubar > button[aria-expanded="true"] { background: #dbe6f7; }
+.dropdown { background: var(--well); border-color: var(--edge); }
+.dropdown button, .dropdown button:disabled { background: none; border: 0; color: var(--dim); }
+.dropdown button:not(:disabled) { background: none; color: var(--ink); }
+.dropdown button:not(:disabled):hover { background: #dbe6f7; }
+#settings-dialog .box, #settings-message > div { background: var(--panel); }
+#settings-page { background: var(--well); border-color: var(--soft-edge); }
+#settings-page fieldset { border-color: var(--soft-edge); }
+#settings-tabs button.on, #settings-tabs button.on:not(:disabled) { background: #dbe6f7; border-color: var(--blue); }
+#uicfg-panel { background: var(--panel); color: var(--ink); border-color: var(--edge); }
+#uicfg-panel select { background: var(--well); color: var(--ink); border: 1px solid var(--soft-edge); border-radius: 4px; }
+#uicfg-panel small { color: var(--dim); }

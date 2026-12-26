@@ -1,0 +1,7 @@
+logs/
+backups/
+experiments/
+migrate/
+__pycache__/
+*.pyc
+audio/

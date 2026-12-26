@@ -1,0 +1,2414 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 4b72565..a552707 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -320,6 +320,9 @@ set (wsjtx_CXXSRCS
+   Modulator/Modulator.cpp
+   Detector/Detector.cpp
+   widgets/logqso.cpp
++  widgets/webbridge.cpp
++  widgets/websettings.cpp
++  widgets/weblists.cpp
+   widgets/displaytext.cpp
+   Decoder/decodedtext.cpp
+   getfile.cpp
+diff --git a/Network/MessageClient.cpp b/Network/MessageClient.cpp
+index 58ebeaa..dd7b995 100644
+--- a/Network/MessageClient.cpp
++++ b/Network/MessageClient.cpp
+@@ -101,6 +101,7 @@ public:
+   // hold messages sent before host lookup completes asynchronously
+   QQueue<QByteArray> pending_messages_;
+   QByteArray last_message_;
++  bool from_server_ {false};    // the datagram being parsed
+ };
+ 
+ #include "MessageClient.moc"
+@@ -213,6 +214,8 @@ void MessageClient::impl::pending_datagrams ()
+       if (0 <= readDatagram (datagram.data (), datagram.size (), &sender_address, &sender_port))
+         {
+           TRACE_UDP ("message received from:" << sender_address << "port:" << sender_port);
++          from_server_ = !server_.isNull () && sender_address.isEqual (server_)
++            && sender_port == server_port_;
+           parse_message (datagram);
+         }
+     }
+@@ -407,6 +410,13 @@ void MessageClient::impl::parse_message (QByteArray const& msg)
+             }
+             break;
+ 
++            case NetworkMessage::Extension:
++              if (from_server_)
++                {
++                  Q_EMIT self_->web_message (msg.mid (in.device ()->pos ()));
++                }
++              break;
++
+             default:
+               // Ignore
+               //
+@@ -678,3 +688,15 @@ void MessageClient::logged_ADIF (QByteArray const& ADIF_record)
+       m_->send_message (out, message);
+     }
+ }
++
++void MessageClient::send_web_message (QByteArray const& body)
++{
++  if (m_->enabled_ && m_->server_port_ && !m_->server_.isNull ())
++    {
++      QByteArray message;
++      NetworkMessage::Builder header {&message, NetworkMessage::Extension, m_->id_, m_->schema_};
++      // Written directly: send_message() remembers the last message to drop
++      // duplicates, which these must not change for the standard messages.
++      m_->writeDatagram (message + body, m_->server_, m_->server_port_);
++    }
++}
+diff --git a/Network/MessageClient.hpp b/Network/MessageClient.hpp
+index 436f020..8370604 100644
+--- a/Network/MessageClient.hpp
++++ b/Network/MessageClient.hpp
+@@ -84,6 +84,10 @@ public:
+   // ADIF_record argument should be valid ADIF excluding any <EOR> end
+   // of record marker
+   Q_SLOT void logged_ADIF (QByteArray const& ADIF_record);
++  // Web interface (widgets/webbridge.h): the body of an Extension message, to
++  // the server, or from it and from nobody else.
++  Q_SLOT void send_web_message (QByteArray const& body);
++  Q_SIGNAL void web_message (QByteArray const& body);
+ 
+   // this signal is emitted if the server has requested a decode
+   // window clear action
+diff --git a/Network/NetworkMessage.cpp b/Network/NetworkMessage.cpp
+index a1e7050..bf9ccf2 100644
+--- a/Network/NetworkMessage.cpp
++++ b/Network/NetworkMessage.cpp
+@@ -87,7 +87,7 @@ namespace NetworkMessage
+ #endif
+       quint32 type;
+       *parent >> type >> id_;
+-      if (type >= maximum_message_type_)
++      if (type >= maximum_message_type_ && type != Extension)
+         {
+           qDebug () << "Unrecognized message type:" << type << "from id:" << id_;
+           type_ = maximum_message_type_;
+diff --git a/Network/NetworkMessage.hpp b/Network/NetworkMessage.hpp
+index 74a268f..1363829 100644
+--- a/Network/NetworkMessage.hpp
++++ b/Network/NetworkMessage.hpp
+@@ -561,8 +561,9 @@ namespace NetworkMessage
+       SwitchConfiguration,
+       Configure,
+       AnnotationInfo,
+-      maximum_message_type_     // ONLY add new message types
++      maximum_message_type_,    // ONLY add new message types
+                                 // immediately before here
++      Extension = 128           // web interface, see widgets/webbridge.h
+     };
+ 
+   quint32 constexpr pulse {15}; // seconds
+diff --git a/widgets/mainwindow.cpp b/widgets/mainwindow.cpp
+index dc7e1d2..da3b8f4 100644
+--- a/widgets/mainwindow.cpp
++++ b/widgets/mainwindow.cpp
+@@ -1,5 +1,6 @@
+ //---------------------------------------------------------- MainWindow
+ #include "mainwindow.h"
++#include "webbridge.h"
+ 
+ #include <QAudio>
+ #include <QAudioOutput>
+@@ -636,6 +637,7 @@ MainWindow::MainWindow(QDir const& temp_directory, bool multiple,
+   connect(m_wideGraph.data (), SIGNAL(freezeDecode2(int)),this,SLOT(freezeDecode(int)));
+   connect(m_wideGraph.data (), SIGNAL(f11f12(int)),this,SLOT(bumpFqso(int)));
+   connect(m_wideGraph.data (), SIGNAL(setXIT2(int)),this,SLOT(setXIT(int)));
++  new WebBridge {this, m_wideGraph.data (), m_logDlg.data (), m_messageClient, m_settings};
+   m_wideGraph->setReferenceSpectrumAvailable(
+         QFile::exists(m_config.writeable_data_dir ().absoluteFilePath ("refspec.dat")));
+ 
+diff --git a/widgets/plotter.cpp b/widgets/plotter.cpp
+index 263566d..d243406 100644
+--- a/widgets/plotter.cpp
++++ b/widgets/plotter.cpp
+@@ -203,6 +203,10 @@ void CPlotter::draw(float swide[], bool bScroll, bool bRed)
+     plotsave_(swide,&m_w,&m_h1,&irow);
+   }
+   ymin = 0;
++  bool const exportRow = bScroll and !m_bReplot;
++  bool const boundary = swide[0]>1.e29;
++  QByteArray rowRgb, rowSpectrum;
++  QString rowLabel;
+   for(int i=0; i<iz; i++) {
+     y=swide[i];
+     int y1 = 10.0*gain*y + m_plotZero;
+@@ -210,6 +214,10 @@ void CPlotter::draw(float swide[], bool bScroll, bool bRed)
+     if (y1>254) y1=254;
+     if (swide[i]<1.e29) painter1.setPen(g_ColorTbl[y1]);
+     painter1.drawPoint(i,m_j);
++    if (exportRow and i<m_w) {
++      QColor const c = painter1.pen().color();
++      rowRgb.append(char(c.red())).append(char(c.green())).append(char(c.blue()));
++    }
+   }
+   m_line++;
+ 
+@@ -253,6 +261,9 @@ void CPlotter::draw(float swide[], bool bScroll, bool bRed)
+     }
+     LineBuf[j].setX(i);
+     LineBuf[j].setY(int(0.9*m_h2-y2*m_h2/70.0));
++    if (exportRow and !boundary and i<m_w) {
++      rowSpectrum.append(char(qBound(0, int(255.0*(0.1+y2/70.0)), 255)));
++    }
+     if(y2<y2min) y2min=y2;
+     if(y2>y2max) y2max=y2;
+     j++;
+@@ -277,6 +288,10 @@ void CPlotter::draw(float swide[], bool bScroll, bool bRed)
+     QRect rect{5, -2, m_w-10, painter1.fontMetrics().ascent()};
+     QRect boundingRect;
+     painter1.drawText(rect, m_timestamp==2?0x0082:0x0081,t, &boundingRect);
++    rowLabel = t;
++  }
++  if (exportRow and !rowRgb.isEmpty()) {
++    Q_EMIT waterfallRow(m_startFreq, m_binsPerPixel*m_fftBinWidth, rowRgb, rowSpectrum, rowLabel);
+   }
+ 
+   if(m_mode=="JT4" or (m_mode=="Q65" and m_nSubMode>=3)) {
+@@ -656,7 +671,10 @@ void CPlotter::DrawOverlay()                   //DrawOverlay()
+     overPainter.fillRect(0, 0, m_Size.width(), m_h, Qt::transparent);
+   }
+ 
++  m_rxBand0.clear();
++  m_txBand0.clear();
+   if(m_mode.startsWith("FT") or m_mode.startsWith("JT") or m_mode=="Q65" or m_mode.startsWith("FST4")) {
++    m_rxBand0 = {0.0, (m_mode=="FT8" and m_bSuperHound) ? 1500.0 : double(bw)};
+     x1=XfromFreq(m_rxFreq);
+     if(m_mode=="FT8" and m_bSuperHound) {
+       x2=XfromFreq(m_rxFreq+1500);
+@@ -678,6 +696,11 @@ void CPlotter::DrawOverlay()                   //DrawOverlay()
+       bw=4*12000.0/8192.0;                  //WSPR
+       x1=XfromFreq(m_txFreq-0.5*bw); x2=XfromFreq(m_txFreq+0.5*bw);
+     }
++    if(m_mode=="WSPR") {
++      m_txBand0 = {-0.5*bw, 0.5*bw};
++    } else {
++      m_txBand0 = {0.0, (m_mode=="FT8" and m_bSuperFox) ? 1500.0 : double(bw)};
++    }
+     if (m_bars) {
+       overPainter.setPen(Qt::red);                   // Tx bars
+       overPainter.drawLine(x1,0,x1,m_h); overPainter.drawLine(x2,0,x2,m_h);
+diff --git a/widgets/plotter.h b/widgets/plotter.h
+index 1f3b8c4..701f903 100644
+--- a/widgets/plotter.h
++++ b/widgets/plotter.h
+@@ -75,6 +75,10 @@ public:
+   qint32 breadth() const {return m_w;}
+   float fSpan() const {return m_fSpan;}
+   void setColours(QVector<QColor> const& cl);
++  // Web interface: where the Rx and Tx bars sit, as {low, high} offsets in Hz
++  // from the Rx and Tx frequency. Empty when the mode draws none.
++  QVector<double> const& rxBand() const {return m_rxBand0;}
++  QVector<double> const& txBand() const {return m_txBand0;}
+   void setTimestamp(int n);
+   void setBars(bool b);
+   void showFreq(bool b);
+@@ -102,6 +106,10 @@ public:
+ signals:
+   void freezeDecode1(int n);
+   void setFreq1(int rxFreq, int txFreq);
++  // Web interface: one painted waterfall row (RGB per pixel), the spectrum
++  // heights (0-255, empty for a period boundary) and any time stamp drawn.
++  void waterfallRow(double startFreq, double hzPerPixel, QByteArray const& rgb,
++                    QByteArray const& spectrum, QString const& label);
+ 
+ protected:
+   //re-implemented widget event handlers
+@@ -178,6 +186,8 @@ private:
+   bool    m_bReplot;
+ 
+   double  m_fftBinWidth;
++  QVector<double> m_rxBand0;
++  QVector<double> m_txBand0;
+   double  m_dialFreq;
+   double  m_xOffset;
+   double  m_TRperiod;
+diff --git a/widgets/webbridge.cpp b/widgets/webbridge.cpp
+new file mode 100644
+index 0000000..baf8950
+--- /dev/null
++++ b/widgets/webbridge.cpp
+@@ -0,0 +1,1270 @@
++#include "webbridge.h"
++
++#include <QAbstractButton>
++#include <QApplication>
++#include <QCheckBox>
++#include <QComboBox>
++#include <QDataStream>
++#include <QDateTimeEdit>
++#include <QDebug>
++#include <QDialog>
++#include <QEvent>
++#include <QJsonArray>
++#include <QJsonDocument>
++#include <QJsonObject>
++#include <QLabel>
++#include <QLineEdit>
++#include <QMainWindow>
++#include <QMenu>
++#include <QAction>
++#include <QProgressBar>
++#include <QRegularExpression>
++#include <QStatusBar>
++#include <QDialogButtonBox>
++#include <QDir>
++#include <QFileDialog>
++#include <QFileInfo>
++#include <QStandardPaths>
++#include <QPushButton>
++#include <QMessageBox>
++#include <QRadioButton>
++#include <QSettings>
++#include <QSlider>
++#include <QSpinBox>
++
++#include "Network/MessageClient.hpp"
++#include "widgets/meterwidget.h"
++#include "widgets/plotter.h"
++#include "widgets/websettings.h"
++#include "widgets/weblists.h"
++#include "widgets/displaytext.h"
++#include "widgets/widegraph.h"
++
++namespace
++{
++  WebBridge * instance {nullptr};
++
++  // The widgets the web interface may use, and nothing else.
++  char const * const BAND_BUTTONS[] = {   // the HF row, then the VHF and up row
++    "pb160", "pb80", "pb60", "pb40", "pb30", "pb20", "pb17", "pb15", "pb12", "pb10", "pb6", "pb2"
++    , "pb70", "pb8", "pb50", "pb4", "pb144", "pb220", "pb432", "pb902", "pb23", "pb13", "pb9"
++    , "pb5G", "pb10G", "pb24G"};
++  char const * const ACTIONS[] = {
++    "logQSOButton", "stopButton", "monitorButton", "DecodeButton", "autoButton", "tuneButton"
++    , "readFreq"
++    , "ft8Button", "ft4Button", "msk144Button", "q65Button", "jt65Button"
++    , "txb1", "txb2", "txb3", "txb4", "txb5", "txb6"               // "Now"
++    , "txrb1", "txrb2", "txrb3", "txrb4", "txrb5", "txrb6"};       // "Next"
++  char const * const CHECKS[] = {
++    "cbCQonly", "cbBypass", "txFirstCheckBox", "cbHoldTxFreq", "cbAutoSeq"
++    , "cbShMsgs", "cbSWL", "cbFast9", "cbTx6", "cbCQTx"           // some modes only
++    // band hopping (message tab 3)
++    , "pbBandHopping", "cb160m", "cb80m", "cb60m", "cb40m", "cb30m", "cb20m", "cb17m", "cb15m", "cb12m", "cb10m", "cb6m", "cb4m", "cb2m", "cb70cm"
++    , "cb80mFT4", "cb40mFT4", "cb30mFT4", "cb20mFT4", "cb17mFT4", "cb15mFT4", "cb12mFT4", "cb10mFT4", "cb2mMSK"
++    , "cbQRG1", "cbQRG2", "cbQRG3", "cbQRG4", "cbQRG5", "cbQRG6", "cbQRG7", "cbQRG8"};
++  // the frequencies of cbQRG1 to cbQRG8
++  char const * const NUMBERS[] = {
++    "sbQRG1", "sbQRG2", "sbQRG3", "sbQRG4", "sbQRG5", "sbQRG6", "sbQRG7", "sbQRG8"};
++  // double clicks that change the standard messages
++  QStringList const DOUBLE_CLICKS {"txb1", "txb4", "txb5", "txrb1", "txrb4", "txrb5"};
++  // Settings of the modes, in the order the web shows them; it shows those that
++  // WSJT-X shows.
++  char const * const MODE_CONTROLS[] = {
++    "sbTR", "sbSubmode", "sbFtol", "sbMaxDrift", "cbShMsgs", "cbSWL", "cbFast9", "cbTx6"
++    , "cbCQTx", "sbCQTxFreq"};
++  char const * const MESSAGES[] = {"tx1", "tx2", "tx3", "tx4", "tx5", "tx6"};
++  char const * const OTHERS[] = {
++    "bandComboBox", "respondComboBox", "dxCallEntry", "RxFreqSpinBox", "TxFreqSpinBox"
++    , "signal_meter_widget", "decodedTextBrowser", "decodedTextBrowser2"};
++  // File menu entries the web may use here. Settings goes its own way (15). Not
++  // among them: the Cabrillo log (a dialog the web does not have), opening a
++  // folder on this machine, Exit.
++  char const * const FILE_ACTIONS[] = {
++    "actionOpen", "actionOpen_next_in_directory", "actionDecode_remaining_files_in_directory"
++    , "actionDelete_all_wav_files_in_SaveDir", "actionErase_ALL_TXT", "actionErase_wsjtx_log_adi"
++    , "actionErase_Tx_Log", "actionErase_Ignore_List", "actionErase_WSPR_hashtable"
++    , "actionErase_list_of_Q65_callers"};
++  // buttons that change the mode
++  QStringList const MODE_BUTTONS {"ft8Button", "ft4Button", "msk144Button", "q65Button", "jt65Button"};
++  // web name, wide graph widget
++  char const * const GRAPH[][2] = {
++    {"start", "fStartSpinBox"}, {"nAvg", "waterfallAvgSpinBox"}, {"binsPerPixel", "bppSpinBox"}
++    , {"split", "fSplitSpinBox"}, {"timestamp", "timestampComboBox"}, {"palette", "paletteComboBox"}
++    , {"flatten", "cbFlatten"}, {"refSpec", "cbRef"}, {"spectrum", "spec2dComboBox"}
++    , {"bars", "cbBars"}, {"freq", "cbFreq"}, {"waterfallGain", "gainSlider"}
++    , {"waterfallZero", "zeroSlider"}, {"spectrumGain", "gain2dSlider"}
++    , {"spectrumZero", "zero2dSlider"}, {"specPercent", "sbPercent2dPlot"}, {"smooth", "smoSpinBox"}};
++  // Log QSO dialog fields the web may edit
++  char const * const LOG_EDITS[] = {"call", "grid", "sent", "rcvd", "name", "txPower"};
++
++  QByteArray json (QJsonObject const& object)
++  {
++    return QJsonDocument {object}.toJson (QJsonDocument::Compact);
++  }
++
++  QJsonArray items (QComboBox const * combo)
++  {
++    QJsonArray array;
++    for (int i = 0; combo && i < combo->count (); ++i) array.append (combo->itemText (i));
++    return array;
++  }
++}
++
++WebBridge::WebBridge (QMainWindow * window, WideGraph * graph, QDialog * log_dialog
++                      , MessageClient * client, QSettings * settings)
++  : QObject {window}
++  , window_ {window}
++  , graph_ {graph}
++  , plot_ {graph->findChild<CPlotter *> ("widePlot")}
++  , log_ {log_dialog}
++  , client_ {client}
++  , settings_ {settings}
++{
++  instance = this;
++  connect (client, &MessageClient::web_message, this, &WebBridge::receive);
++
++  soon_.setSingleShot (true);
++  connect (&soon_, &QTimer::timeout, this, &WebBridge::reportMain);
++  save_.setSingleShot (true);
++  connect (&save_, &QTimer::timeout, this, [this] {
++      if (graph_) graph_->saveSettings ();
++      settings_->sync ();
++    });
++
++  if (plot_)
++    {
++      connect (plot_.data (), &CPlotter::waterfallRow, this
++               , [this] (double start, double step, QByteArray const& rgb
++                         , QByteArray const& spectrum, QString const& label) {
++          send (2, [&] (QDataStream& out) {out << start << step << rgb << spectrum << label.toUtf8 ();});
++        });
++    }
++
++  // Report changes of the Tx messages and the "CQ:" list soon after they happen.
++  for (int i = 1; i <= 6; ++i)
++    {
++      if (auto * radio = main<QRadioButton> (qPrintable (QString {"txrb%1"}.arg (i))))
++        {
++          connect (radio, &QRadioButton::toggled, this, &WebBridge::reportSoon);
++        }
++    }
++  for (auto name : MESSAGES)
++    {
++      if (auto * edit = main<QLineEdit> (name))
++        {
++          connect (edit, &QLineEdit::textChanged, this, &WebBridge::reportSoon);
++        }
++    }
++  if (auto * combo = main<QComboBox> ("tx5"))
++    {
++      connect (combo, &QComboBox::currentTextChanged, this, &WebBridge::reportSoon);
++    }
++  if (auto * combo = main<QComboBox> ("respondComboBox"))
++    {
++      connect (combo, static_cast<void (QComboBox::*) (int)> (&QComboBox::currentIndexChanged)
++               , this, &WebBridge::reportSoon);
++    }
++
++  if (auto * menu = filtersMenu ())
++    {
++      // ticks, and the territory names in the entries
++      for (auto * action : menu->actions ()) connect (action, &QAction::changed, this, &WebBridge::reportSoon);
++    }
++
++  for (auto name : CHECKS)
++    {
++      if (auto * box = main<QAbstractButton> (name))
++        {
++          connect (box, &QAbstractButton::toggled, this, &WebBridge::reportSoon);
++        }
++    }
++  if (auto * slider = powerSlider ())
++    {
++      connect (slider, &QSlider::valueChanged, this, &WebBridge::reportSoon);
++    }
++  for (auto name : NUMBERS)
++    {
++      if (auto * spin = main<QSpinBox> (name))
++        {
++          connect (spin, static_cast<void (QSpinBox::*) (int)> (&QSpinBox::valueChanged)
++                   , this, &WebBridge::reportSoon);
++        }
++    }
++  for (auto name : MODE_CONTROLS)
++    {
++      if (auto * spin = main<QSpinBox> (name))
++        {
++          connect (spin, static_cast<void (QSpinBox::*) (int)> (&QSpinBox::valueChanged)
++                   , this, &WebBridge::reportSoon);
++        }
++      else if (auto * box = main<QCheckBox> (name))
++        {
++          connect (box, &QCheckBox::toggled, this, &WebBridge::reportSoon);
++        }
++    }
++
++  lists_ = new WebLists {main<DisplayText> ("decodedTextBrowser"), main<DisplayText> ("decodedTextBrowser2")
++      , [this] (QByteArray const& change) {
++          send (16, [&] (QDataStream& out) {out << change;});
++        }, this};
++  if (auto * widget = main<QWidget> ("signal_meter_widget"))
++    {
++      meter_ = widget->findChild<MeterWidget *> ();
++    }
++  for (int i = 0; i < 10; ++i) levels_.enqueue (0);     // as the meter starts
++  if (window_) progress_ = window_->statusBar ()->findChild<QProgressBar *> ();
++  if (meter_) meter_->installEventFilter (this);
++  // dialogs coming and going: the log dialog and the rig error box
++  qApp->installEventFilter (this);
++
++  QTimer::singleShot (3000, this, &WebBridge::checkNames);
++}
++
++WebBridge::~WebBridge ()
++{
++  if (this == instance) instance = nullptr;
++}
++
++bool WebBridge::isModeControl (QObject const * object) const
++{
++  auto const name = object->objectName ();
++  for (auto known : MODE_CONTROLS) if (name == known) return true;
++  return false;
++}
++
++template<typename T>
++T * WebBridge::main (char const * name) const
++{
++  // Only the central widget: dialogs of the main window reuse some names.
++  if (!window_ || !window_->centralWidget ()) return nullptr;
++  return window_->centralWidget ()->findChild<T *> (name);
++}
++
++void WebBridge::checkNames () const
++{
++  QStringList missing;
++  auto want = [&] (QObject const * found, char const * name) {if (!found) missing << name;};
++  for (auto name : BAND_BUTTONS) want (main<QAbstractButton> (name), name);
++  for (auto name : ACTIONS) want (main<QAbstractButton> (name), name);
++  for (auto name : CHECKS) want (main<QAbstractButton> (name), name);
++  for (auto name : MESSAGES) want (main<QWidget> (name), name);
++  for (auto name : MODE_CONTROLS) want (main<QWidget> (name), name);
++  for (auto name : NUMBERS) want (main<QSpinBox> (name), name);
++  for (auto name : OTHERS) want (main<QWidget> (name), name);
++  for (auto const& control : GRAPH)
++    {
++      want (graph_ ? graph_->findChild<QWidget *> (control[1]) : nullptr, control[1]);
++    }
++  for (auto name : LOG_EDITS) want (log_ ? log_->findChild<QLineEdit *> (name) : nullptr, name);
++  want (plot_, "widePlot");
++  want (configMenu (), "menuConfig");
++  want (window_ ? window_->findChild<QMenu *> ("menuFile") : nullptr, "menuFile");
++  for (auto name : FILE_ACTIONS) want (window_ ? window_->findChild<QAction *> (name) : nullptr, name);
++  want (filtersMenu (), "menuFilters");
++  want (meter_, "MeterWidget");
++  want (powerSlider (), "outAttenuation");
++
++  want (progress_, "progressBar");
++  if (missing.size ()) qWarning () << "Web interface: widgets not found:" << missing.join (", ");
++}
++
++template<typename Writer>
++void WebBridge::send (quint8 subtype, Writer write)
++{
++  if (!client_ || wanted_.hasExpired ()) return;
++  QByteArray body;
++  QDataStream out {&body, QIODevice::WriteOnly};
++  out.setVersion (QDataStream::Qt_5_4);
++  out << quint8 {1} << subtype;
++  write (out);
++  if (QDataStream::Ok == out.status ()) client_->send_web_message (body);
++}
++
++void WebBridge::receive (QByteArray const& body)
++{
++  QDataStream in {body};
++  in.setVersion (QDataStream::Qt_5_4);
++  quint8 version {0}, subtype {0};
++  QByteArray text;
++  qint32 number {-1};
++  quint32 seconds {0};
++  bool flag {false};
++  in >> version >> subtype;
++  if (1 != version) return;
++  auto complete = [&in] {return QDataStream::Ok == in.status ();};
++  switch (subtype)
++    {
++    case 1:
++      in >> seconds;
++      if (!complete ()) return;
++      {
++        bool const returning = wanted_.hasExpired ();
++        wanted_.setRemainingTime (1000 * qMin (seconds, quint32 {60}));
++        if (returning && seconds) lists_->resend ();
++        if (!seconds) lists_->stop ();
++      }
++      reportGraph ();
++      progress_sent_.clear ();      // also for a server that has just started
++      reportProgress ();
++      break;
++    case 3:
++      in >> text >> number;
++      if (!complete ()) return;
++      setGraph (QString::fromUtf8 (text), number);
++      reportGraph ();           // also when refused
++      return;
++    case 5:
++      in >> text;
++      if (!complete ()) return;
++      press (QString::fromUtf8 (text));
++      break;
++    case 7:
++      in >> number;
++      if (!complete ()) return;
++      chooseBand (number);
++      break;
++    case 8:
++      in >> text >> flag;
++      if (!complete ()) return;
++      check (QString::fromUtf8 (text), flag);
++      break;
++    case 11:
++      in >> flag >> text;
++      if (!complete ()) return;
++      answerLog (flag, text);
++      break;
++    case 12:
++      in >> number;
++      if (!complete ()) return;
++      chooseCQ (number);
++      break;
++    case 13:
++      {
++        QByteArray action, new_name;
++        in >> text >> action >> new_name;
++        if (!complete ()) return;
++        // Not from here: switching closes the window, and renaming and deleting
++        // wait in dialogs, while the message client is still reading.
++        auto const name = QString::fromUtf8 (text);
++        auto const what = QString::fromUtf8 (action);
++        auto const to = QString::fromUtf8 (new_name);
++        QTimer::singleShot (0, this, [=] {configure (name, what, to);});
++      }
++      return;
++    case 14:
++      {
++        QByteArray recording;
++        in >> text >> recording;
++        if (!complete ()) return;
++        auto const action = QString::fromUtf8 (text);
++        auto const file = QString::fromUtf8 (recording);
++        QTimer::singleShot (0, this, [=] {useFileMenu (action, file);});   // as for 13
++      }
++      return;
++    case 15:
++      {
++        in >> text;
++        if (!complete ()) return;
++        auto const request = QJsonDocument::fromJson (text).object ();
++        QTimer::singleShot (0, this, [=] {useSettings (request);});   // as for 13
++      }
++      return;
++    case 20:
++      in >> text >> number;
++      if (!complete ()) return;
++      step (QString::fromUtf8 (text), number);
++      break;
++    case 22:
++      {
++        QByteArray value;
++        in >> text >> value;
++        if (!complete ()) return;
++        write (QString::fromUtf8 (text), QString::fromUtf8 (value));
++      }
++      break;
++    case 23:
++      in >> text;
++      if (!complete ()) return;
++      doubleClick (QString::fromUtf8 (text));
++      break;
++    case 24:
++      in >> text >> number;
++      if (!complete ()) return;
++      setNumber (QString::fromUtf8 (text), number);
++      break;
++    case 19:
++      in >> text >> flag;
++      if (!complete ()) return;
++      setFilter (QString::fromUtf8 (text), flag);
++      break;
++    case 17:
++      if (!wanted_.hasExpired ()) lists_->resend ();
++      return;
++    case 18:
++      {
++        in >> text;
++        if (!complete ()) return;
++        auto const request = QJsonDocument::fromJson (text).object ();
++        // not from here: a double click may open a message box and wait
++        QTimer::singleShot (0, this, [=] {lists_->doubleClick (request);});
++      }
++      return;
++    default:
++      return;
++    }
++  reportMain ();
++}
++
++void WebBridge::reportMain ()
++{
++  auto const state = mainState ();
++  send (6, [&] (QDataStream& out) {out << state;});
++}
++
++void WebBridge::reportGraph ()
++{
++  auto const state = graphState ();
++  send (4, [&] (QDataStream& out) {out << state;});
++}
++
++void WebBridge::reportSoon ()
++{
++  if (!soon_.isActive ()) soon_.start (100);
++}
++
++bool WebBridge::eventFilter (QObject * object, QEvent * event)
++{
++  auto const type = event->type ();
++  if (QEvent::Paint == type && object == meter_ && !reading_meter_)
++    {
++      // each new value repaints the meter; read it once the painting is done
++      QTimer::singleShot (0, this, &WebBridge::reportMeter);
++    }
++  else if (QEvent::Paint == type && object == progress_)
++    {
++      QTimer::singleShot (0, this, &WebBridge::reportProgress);
++    }
++  else if (QEvent::Show == type && !wanted_.hasExpired () && qobject_cast<QMessageBox *> (object)
++           && static_cast<QMessageBox *> (object)->text ()
++              == QCoreApplication::translate ("MainWindow", "No more files to open."))
++    {
++      // Only news, after the last recording; unseen on the web, it would block
++      // every other window the web page uses.
++      QTimer::singleShot (0, static_cast<QMessageBox *> (object), &QMessageBox::accept);
++    }
++  else if ((QEvent::Show == type || QEvent::Hide == type)
++           && (object == log_ || qobject_cast<QMessageBox *> (object)
++               || object->objectName () == "configuration_dialog" || isModeControl (object)))
++    {
++      reportSoon ();
++    }
++  return false;
++}
++
++void WebBridge::reportMeter ()
++{
++  if (!meter_) return;
++  auto const widget = main<QWidget> ("signal_meter_widget");
++  auto const label = widget ? widget->findChild<QLabel *> () : nullptr;
++  int const bar = qBound (0, meter_->value (), 90);
++  levels_.enqueue (bar);
++  levels_.dequeue ();
++  int peak {0};
++  for (int level : levels_) peak = qMax (peak, level);
++  // The colour (too weak, good, too loud) as painted at the foot of the bar.
++  auto const area = meter_->contentsRect ();
++  if (bar * area.height () / 90 > 2)
++    {
++      reading_meter_ = true;
++      auto const pixel = meter_->grab (QRect {area.right () - 1, area.bottom () - 1, 1, 1})
++        .toImage ().pixel (0, 0);
++      reading_meter_ = false;
++      colour_ = pixel & 0xffffffu;
++    }
++  int const reading = label ? label->text ().section (' ', 0, 0).toInt () : bar;
++  send (10, [&] (QDataStream& out) {
++      out << quint8 (bar) << quint8 (peak) << quint8 (qBound (0, reading, 255)) << colour_;
++    });
++}
++
++void WebBridge::reportProgress ()
++{
++  if (!progress_ || wanted_.hasExpired ()) return;
++  // red while transmitting, if so chosen: only the style sheet says so
++  static QRegularExpression const chunk {"::chunk\\s*\\{\\s*background-color:\\s*#([0-9a-fA-F]{6})"};
++  auto const match = chunk.match (progress_->styleSheet ());
++  quint32 const colour = match.hasMatch () ? match.captured (1).toUInt (nullptr, 16) : 0u;
++  qint32 const value = progress_->value (), maximum = progress_->maximum ();
++  auto const text = progress_->text ().trimmed ().toUtf8 ();
++  auto const showing = text + ' ' + QByteArray::number (value) + ' ' + QByteArray::number (maximum)
++    + ' ' + QByteArray::number (colour);
++  if (showing == progress_sent_) return;        // repainted, nothing new
++  progress_sent_ = showing;
++  send (21, [&] (QDataStream& out) {out << value << maximum << text << colour;});
++}
++
++QList<QAbstractButton *> WebBridge::bandButtons () const
++{
++  QList<QAbstractButton *> list;
++  for (auto name : BAND_BUTTONS) if (auto * b = main<QAbstractButton> (name)) list << b;
++  return list;
++}
++
++QList<QAbstractButton *> WebBridge::actions () const
++{
++  QList<QAbstractButton *> list;
++  for (auto name : ACTIONS) if (auto * b = main<QAbstractButton> (name)) list << b;
++  return list;
++}
++
++QList<QAbstractButton *> WebBridge::checks () const
++{
++  QList<QAbstractButton *> list;
++  for (auto name : CHECKS) if (auto * b = main<QAbstractButton> (name)) list << b;
++  return list;
++}
++
++QMessageBox * WebBridge::rigErrorBox () const
++{
++  auto const title = QCoreApplication::translate ("MainWindow", "Rig Control Error");
++  for (auto * widget : qApp->topLevelWidgets ())
++    {
++      auto * box = qobject_cast<QMessageBox *> (widget);
++      if (box && box->isVisible () && box->text () == title && box->button (QMessageBox::Retry))
++        {
++          return box;
++        }
++    }
++  return nullptr;
++}
++
++QByteArray WebBridge::mainState () const
++{
++  QJsonArray buttons;
++  for (auto * button : bandButtons ())
++    {
++      if (button->isHidden ()) continue;
++      buttons.append (QJsonObject {
++          {"id", button->objectName ()}, {"text", button->text ()}
++          , {"enabled", button->isEnabled ()}
++          // lit as WSJT-X lights the button of the current band
++          , {"on", button->styleSheet ().contains ("#00ff00")}});
++    }
++  auto const band = main<QComboBox> ("bandComboBox");
++  QJsonObject state {
++    {"band", band ? band->currentText () : QString {}}
++    , {"row", band ? band->currentIndex () : -1}
++    , {"rows", items (band)}
++    , {"enabled", band && band->isEnabled ()}
++    , {"buttons", buttons}};
++
++  auto * const rig_box = rigErrorBox ();
++  auto const dx_call = main<QLineEdit> ("dxCallEntry");
++  QJsonArray usable_actions;
++  for (auto * button : actions ())
++    {
++      auto const name = button->objectName ();
++      // Log QSO without a DX call would only raise a warning box here.
++      bool const usable = (button->isEnabled ()
++          && (name != "logQSOButton" || (dx_call && !dx_call->text ().trimmed ().isEmpty ())))
++        || (name == "readFreq" && rig_box);
++      usable_actions.append (QJsonObject {
++          {"id", name}, {"enabled", usable}, {"hidden", button->isHidden ()}
++          , {"on", button->isChecked ()}});
++    }
++  state["actions"] = usable_actions;
++
++  // The radio status lamp: "ok", "warning" or "error", and "S" when split. While
++  // the rig error box waits for an answer that nobody can see, it is "error" and
++  // the lamp can be pressed.
++  auto const lamp = main<QAbstractButton> ("readFreq");
++  state["rig"] = QJsonObject {
++    {"state", rig_box ? QString {"error"} : lamp ? lamp->property ("state").toString () : QString {}}
++    , {"text", lamp ? lamp->text () : QString {}}};
++  if (rig_box)
++    {
++      state["rigError"] = QJsonObject {{"text", rig_box->text ()}
++          , {"question", rig_box->informativeText ()}
++          // bounded: the whole state has to fit in one datagram
++          , {"details", rig_box->detailedText ().right (4000)}};
++    }
++
++  QJsonArray messages;
++  for (auto name : MESSAGES)
++    {
++      auto const edit = main<QLineEdit> (name);
++      auto const combo = main<QComboBox> (name);
++      messages.append (edit ? edit->text () : combo ? combo->currentText () : QString {});
++    }
++  state["messages"] = messages;
++  state["power"] = power ();
++  QJsonArray writable;
++  for (auto name : MESSAGES)
++    {
++      auto const field = main<QWidget> (name);
++      writable.append (field && field->isEnabled () && !field->isHidden ());
++    }
++  state["writable"] = writable;
++  state["macros"] = items (main<QComboBox> ("tx5"));    // the Tx 5 list
++  QJsonArray numbers;
++  for (auto name : NUMBERS)
++    {
++      auto const spin = main<QSpinBox> (name);
++      numbers.append (spin ? spin->value () : 0);
++    }
++  state["hopping"] = numbers;
++  auto const cq = main<QComboBox> ("respondComboBox");
++  state["cq"] = QJsonObject {{"rows", items (cq)}, {"row", cq ? cq->currentIndex () : -1}
++      , {"enabled", cq && cq->isEnabled ()}, {"hidden", !cq || cq->isHidden ()}};
++  state["log"] = QJsonDocument::fromJson (logState ()).object ();
++
++  QJsonArray boxes;
++  for (auto * box : checks ())
++    {
++      boxes.append (QJsonObject {
++          {"id", box->objectName ()}, {"checked", box->isChecked ()}
++          , {"enabled", box->isEnabled ()}, {"hidden", box->isHidden ()}});
++    }
++  state["checks"] = boxes;
++  state["modeControls"] = modeControls ();
++  // the titles and column headings over the two decode windows
++  QJsonArray titles;
++  for (auto side : {"lh", "rh"})
++    {
++      auto const title = main<QLabel> (qPrintable (QString {side} + "_decodes_title_label"));
++      auto const heading = main<QLabel> (qPrintable (QString {side} + "_decodes_headings_label"));
++      titles.append (QJsonArray {title ? title->text () : QString {}, heading ? heading->text () : QString {}});
++    }
++  state["titles"] = titles;
++  state["configs"] = configurations ();
++  state["transmitControl"] = transmitControlOn ();
++  state["file"] = fileMenu ();
++  state["filters"] = filters ();
++  auto const settings = WebSettings::state ();
++  if (!settings.isEmpty ()) state["settings"] = settings;
++  return json (state);
++}
++
++QByteArray WebBridge::logState () const
++{
++  if (!log_ || log_->isHidden ()) return json ({{"open", false}});
++  QJsonObject state {{"open", true}};
++  for (auto name : LOG_EDITS)
++    {
++      if (auto * edit = log_->findChild<QLineEdit *> (name)) state[name] = edit->text ();
++    }
++  for (auto name : {"mode", "band"})
++    {
++      if (auto * edit = log_->findChild<QLineEdit *> (name)) state[name] = edit->text ();
++    }
++  auto const format = QString {"yyyy-MM-dd hh:mm:ss"};
++  if (auto * edit = log_->findChild<QDateTimeEdit *> ("start_date_time"))
++    {
++      state["start"] = edit->dateTime ().toString (format);
++    }
++  if (auto * edit = log_->findChild<QDateTimeEdit *> ("end_date_time"))
++    {
++      state["end"] = edit->dateTime ().toString (format);
++    }
++  if (auto * combo = log_->findChild<QComboBox *> ("comments"))
++    {
++      state["comments"] = combo->currentText ();
++    }
++  return json (state);
++}
++
++QByteArray WebBridge::graphState () const
++{
++  QJsonObject state;
++  if (!graph_ || !plot_) return json (state);
++  for (auto const& control : GRAPH)
++    {
++      auto * widget = graph_->findChild<QWidget *> (control[1]);
++      if (!widget) continue;
++      QJsonObject item {{"enabled", widget->isEnabled ()}, {"hidden", widget->isHidden ()}};
++      auto range = [&item] (int value, int low, int high) {
++        item["value"] = value;
++        item["min"] = low;
++        item["max"] = high;
++      };
++      if (auto * spin = qobject_cast<QSpinBox *> (widget))
++        {
++          range (spin->value (), spin->minimum (), spin->maximum ());
++        }
++      else if (auto * slider = qobject_cast<QSlider *> (widget))
++        {
++          range (slider->value (), slider->minimum (), slider->maximum ());
++        }
++      else if (auto * box = qobject_cast<QCheckBox *> (widget))
++        {
++          range (box->isChecked () ? 1 : 0, 0, 1);
++        }
++      else if (auto * combo = qobject_cast<QComboBox *> (widget))
++        {
++          range (combo->currentIndex (), 0, combo->count () - 1);
++          item["options"] = items (combo);
++        }
++      state[control[0]] = item;
++    }
++  // where the Rx and Tx bars sit around their frequencies
++  auto offsets = [] (QVector<double> const& values) {
++    QJsonArray array;
++    for (double value : values) array.append (value);
++    return array;
++  };
++  state["bands"] = QJsonObject {{"rx", offsets (plot_->rxBand ())}, {"tx", offsets (plot_->txBand ())}};
++  return json (state);
++}
++
++void WebBridge::press (QString const& name)
++{
++  // Only band and listed action buttons, and only as the operator could use them.
++  if (name == "logQSOButton")
++    {
++      auto const dx_call = main<QLineEdit> ("dxCallEntry");
++      if (!dx_call || dx_call->text ().trimmed ().isEmpty ()) return;
++    }
++  // These two take a wanted state instead (check).
++  if (name == "autoButton" || name == "tuneButton") return;
++  if (name == "readFreq")
++    {
++      if (auto * box = rigErrorBox ())
++        {
++          // "Retry" opens the radio again, and closes the box.
++          box->button (QMessageBox::Retry)->click ();
++          return;
++        }
++    }
++  for (auto * button : actions () + bandButtons ())
++    {
++      if (button->objectName () == name && !button->isHidden () && button->isEnabled ())
++        {
++          if (!MODE_BUTTONS.contains (name))
++            {
++              button->click ();
++              return;
++            }
++          // Not from here: a mode may be refused with a message box, which
++          // nobody can see. Close it, and the mode stays.
++          QPointer<QAbstractButton> const mode {button};
++          QTimer::singleShot (0, this, [this, mode] {
++              if (!mode || qApp->activeModalWidget ()) return;
++              QTimer::singleShot (500, this, [] {
++                  if (auto * box = qobject_cast<QMessageBox *> (qApp->activeModalWidget ())) box->accept ();
++                });
++              mode->click ();
++              reportSoon ();
++            });
++          return;
++        }
++    }
++}
++
++QJsonArray WebBridge::modeControls () const
++{
++  QJsonArray controls;
++  for (auto name : MODE_CONTROLS)
++    {
++      auto const widget = main<QWidget> (name);
++      if (!widget || widget->isHidden ()) continue;
++      QJsonObject control {{"id", name}, {"enabled", widget->isEnabled ()}};
++      if (auto * spin = qobject_cast<QSpinBox *> (widget))
++        {
++          control["text"] = spin->text ();        // as shown, with its name
++        }
++      else if (auto * box = qobject_cast<QCheckBox *> (widget))
++        {
++          control["text"] = box->text ().remove ('&');
++          control["checked"] = box->isChecked ();
++        }
++      controls.append (control);
++    }
++  return controls;
++}
++
++// Written like the operator: the field's own checks apply, then it is told that
++// the editing is over.
++void WebBridge::write (QString const& name, QString const& text)
++{
++  for (auto known : MESSAGES)
++    {
++      if (name != known) continue;
++      auto const field = main<QWidget> (known);
++      auto const combo = qobject_cast<QComboBox *> (field);
++      auto const edit = combo ? combo->lineEdit () : qobject_cast<QLineEdit *> (field);
++      if (!field || !edit || field->isHidden () || !field->isEnabled () || edit->isReadOnly ()) return;
++      edit->selectAll ();
++      if (text.isEmpty ()) edit->del ();
++      else edit->insert (text);
++      if (!combo) QMetaObject::invokeMethod (edit, "editingFinished");
++    }
++}
++
++void WebBridge::doubleClick (QString const& name)
++{
++  if (!DOUBLE_CLICKS.contains (name)) return;
++  auto const button = main<QAbstractButton> (qPrintable (name));
++  if (button && !button->isHidden () && button->isEnabled ())
++    {
++      QMetaObject::invokeMethod (button, "doubleClicked");
++    }
++}
++
++QSlider * WebBridge::powerSlider () const
++{
++  return main<QSlider> ("outAttenuation");
++}
++
++QJsonObject WebBridge::power () const
++{
++  auto const slider = powerSlider ();
++  if (!slider) return {};
++  return {{"value", slider->value ()}, {"max", slider->maximum ()}, {"enabled", slider->isEnabled ()}};
++}
++
++void WebBridge::setNumber (QString const& name, int value)
++{
++  if (name == "outAttenuation")
++    {
++      auto const slider = powerSlider ();
++      if (slider && slider->isEnabled () && value >= slider->minimum () && value <= slider->maximum ())
++        {
++          slider->setValue (value);
++        }
++      return;
++    }
++  for (auto known : NUMBERS)
++    {
++      if (name != known) continue;
++      auto const spin = main<QSpinBox> (known);
++      if (spin && spin->isEnabled () && value >= spin->minimum () && value <= spin->maximum ())
++        {
++          spin->setValue (value);
++        }
++    }
++}
++
++void WebBridge::step (QString const& name, int steps)
++{
++  if (1 != qAbs (steps)) return;
++  for (auto known : MODE_CONTROLS)
++    {
++      if (name != known) continue;
++      auto * spin = main<QSpinBox> (known);
++      // the same as its arrows, so only the values WSJT-X offers
++      if (spin && !spin->isHidden () && spin->isEnabled ()) spin->stepBy (steps);
++    }
++}
++
++void WebBridge::check (QString const& name, bool checked)
++{
++  // Enable Tx and Tune are set the same way, never toggled blindly: a repeated
++  // or late request cannot start a transmission that should be off.
++  auto boxes = checks ();
++  for (auto toggle : {"autoButton", "tuneButton"})
++    {
++      if (auto * button = main<QAbstractButton> (toggle)) boxes << button;
++    }
++  for (auto * box : boxes)
++    {
++      // click() runs the same handlers as the operator would
++      if (box->objectName () == name && !box->isHidden () && box->isEnabled ()
++          && box->isChecked () != checked)
++        {
++          box->click ();
++        }
++    }
++}
++
++void WebBridge::chooseBand (int row)
++{
++  auto const combo = main<QComboBox> ("bandComboBox");
++  if (combo && combo->isEnabled () && row >= 0 && row < combo->count ())
++    {
++      combo->setCurrentIndex (row);
++      // the list only reacts to the operator, so tell the window
++      QMetaObject::invokeMethod (window_.data (), "on_bandComboBox_activated", Q_ARG (int, row));
++    }
++}
++
++void WebBridge::chooseCQ (int row)
++{
++  auto const combo = main<QComboBox> ("respondComboBox");
++  if (combo && combo->isEnabled () && !combo->isHidden () && row >= 0 && row < combo->count ())
++    {
++      combo->setCurrentIndex (row);
++    }
++}
++
++void WebBridge::setGraph (QString const& name, int value)
++{
++  if (!graph_) return;
++  // As a click on the waterfall: the same path chooses what may change.
++  if (name == "rxFreq" || name == "txFreq")
++    {
++      auto const rx = main<QSpinBox> ("RxFreqSpinBox");
++      auto const tx = main<QSpinBox> ("TxFreqSpinBox");
++      if (value < 0 || value > 5000 || !rx || !tx) return;
++      bool const is_rx = name == "rxFreq";
++      graph_->setFreq2 (is_rx ? value : rx->value (), is_rx ? tx->value () : value);
++      return;
++    }
++  for (auto const& control : GRAPH)
++    {
++      if (name != control[0]) continue;
++      auto * widget = graph_->findChild<QWidget *> (control[1]);
++      if (!widget || !widget->isEnabled () || widget->isHidden ()) return;
++      if (auto * spin = qobject_cast<QSpinBox *> (widget))
++        {
++          if (value < spin->minimum () || value > spin->maximum ()) return;
++          spin->setValue (value);
++        }
++      else if (auto * slider = qobject_cast<QSlider *> (widget))
++        {
++          if (value < slider->minimum () || value > slider->maximum ()) return;
++          slider->setValue (value);
++        }
++      else if (auto * box = qobject_cast<QCheckBox *> (widget))
++        {
++          if (value < 0 || value > 1) return;
++          box->setChecked (value);
++        }
++      else if (auto * combo = qobject_cast<QComboBox *> (widget))
++        {
++          if (value < 0 || value >= combo->count ()) return;
++          combo->setCurrentIndex (value);
++          // The palette combo only reacts to the operator, so tell the graph.
++          if (QByteArray {control[1]} == "paletteComboBox")
++            {
++              QMetaObject::invokeMethod (graph_.data (), "on_paletteComboBox_activated"
++                                         , Q_ARG (QString, combo->currentText ()));
++            }
++        }
++      // Written to disk once the changes pause, so they survive a crash or
++      // power cut and not only a normal exit.
++      save_.start (3000);
++      return;
++    }
++}
++
++void WebBridge::answerLog (bool accept, QByteArray const& fields)
++{
++  if (!log_ || log_->isHidden ()) return;
++  if (!accept)
++    {
++      log_->reject ();
++      return;
++    }
++  auto const values = QJsonDocument::fromJson (fields).object ();
++  for (auto name : LOG_EDITS)
++    {
++      auto * edit = log_->findChild<QLineEdit *> (name);
++      if (edit && values.contains (name)) edit->setText (values.value (name).toString ());
++    }
++  auto * comments = log_->findChild<QComboBox *> ("comments");
++  if (comments && values.contains ("comments")
++      && values.value ("comments").toString () != comments->currentText ())
++    {
++      comments->setCurrentText (values.value ("comments").toString ());
++    }
++  log_->accept ();      // stays open if WSJT-X finds the data invalid
++}
++
++QMenu * WebBridge::configMenu () const
++{
++  return window_ ? window_->findChild<QMenu *> ("menuConfig") : nullptr;
++}
++
++// Whether the web interface still works after switching to this configuration:
++// it has a call sign, and the same UDP server with requests accepted. Without a
++// call sign WSJT-X would start in its settings window.
++bool WebBridge::keepsWeb (QString const& name) const
++{
++  if (settings_->group ().size ()) return false;
++  auto const other = "MultiSettings/" + name + "/Configuration/";
++  auto value = [this] (QString const& key, QVariant const& otherwise) {
++    return settings_->value (key, otherwise).toString ();
++  };
++  return !value (other + "MyCall", QString {}).isEmpty ()
++    && value (other + "AcceptUDPRequests", false) == "true"
++    && value (other + "UDPServer", "127.0.0.1") == value ("Configuration/UDPServer", "127.0.0.1")
++    && value (other + "UDPServerPort", 2237) == value ("Configuration/UDPServerPort", 2237);
++}
++
++bool WebBridge::transmitControlOn () const
++{
++  for (auto name : {"autoButton", "tuneButton"})
++    {
++      auto const button = main<QAbstractButton> (name);
++      if (button && button->isChecked ()) return true;
++    }
++  return false;
++}
++
++QJsonArray WebBridge::configurations () const
++{
++  QJsonArray list;
++  auto const menu = configMenu ();
++  if (!menu) return list;
++  for (auto * action : menu->actions ())
++    {
++      auto * const entry = action->menu ();
++      if (!entry) continue;
++      bool const current = action->isChecked ();
++      list.append (QJsonObject {{"name", entry->title ()}, {"current", current}
++          , {"usable", current || keepsWeb (entry->title ())}});
++    }
++  return list;
++}
++
++// As the operator would: open the configuration's sub menu, choose the entry and
++// answer the dialog that follows.
++void WebBridge::configure (QString const& name, QString const& action, QString const& new_name)
++{
++  auto const menu = configMenu ();
++  if (!menu) return;
++  QMenu * entry {nullptr};
++  bool current {false};
++  for (auto * item : menu->actions ())
++    {
++      if (item->menu () && item->menu ()->title () == name)
++        {
++          entry = item->menu ();
++          current = item->isChecked ();
++        }
++    }
++  if (!entry) return;
++  auto translated = [] (char const * text) {
++    return QCoreApplication::translate ("MultiSettings::impl", text);
++  };
++  char const * wanted {nullptr};
++  if (action == "switch" && !current && !transmitControlOn () && keepsWeb (name))
++    {
++      wanted = "&Switch To";
++    }
++  else if (action == "clone")
++    {
++      wanted = "&Clone";
++    }
++  else if (action == "rename" && !new_name.trimmed ().isEmpty ())
++    {
++      wanted = "&Rename ...";
++    }
++  else if (action == "delete" && !current)
++    {
++      wanted = "&Delete";
++    }
++  if (!wanted) return;
++  QMetaObject::invokeMethod (entry, "aboutToShow", Qt::DirectConnection);   // fills it
++  for (auto * item : entry->actions ())
++    {
++      if (item->text () != translated (wanted)) continue;
++      if (action == "rename")
++        {
++          QTimer::singleShot (200, this, [new_name] {
++              auto const title = QCoreApplication::translate ("NameDialog", "New Configuration Name");
++              for (auto * widget : qApp->topLevelWidgets ())
++                {
++                  auto * dialog = qobject_cast<QDialog *> (widget);
++                  if (!dialog || !dialog->isVisible () || dialog->windowTitle () != title) continue;
++                  auto * edit = dialog->findChild<QLineEdit *> ();
++                  auto * buttons = dialog->findChild<QDialogButtonBox *> ();
++                  if (!edit || !buttons) continue;
++                  edit->setText (new_name);
++                  auto * ok = buttons->button (QDialogButtonBox::Ok);
++                  if (ok && ok->isEnabled ()) ok->click ();     // disabled: name in use
++                  else dialog->reject ();
++                }
++            });
++        }
++      else if (action == "delete")
++        {
++          // the web page has already asked
++          QTimer::singleShot (200, this, [translated] {
++              for (auto * widget : qApp->topLevelWidgets ())
++                {
++                  auto * box = qobject_cast<QMessageBox *> (widget);
++                  if (box && box->isVisible () && box->text () == translated ("Delete Configuration")
++                      && box->button (QMessageBox::Yes))
++                    {
++                      box->button (QMessageBox::Yes)->click ();
++                    }
++                }
++            });
++        }
++      item->trigger ();         // returns once any dialog is answered
++      break;
++    }
++  reportSoon ();
++}
++
++QMenu * WebBridge::filtersMenu () const
++{
++  return window_ ? window_->findChild<QMenu *> ("menuFilters") : nullptr;
++}
++
++QJsonArray WebBridge::filters () const
++{
++  QJsonArray entries;
++  if (auto * menu = filtersMenu ())
++    {
++      for (auto * action : menu->actions ())
++        {
++          if (!action->isVisible ()) continue;
++          if (action->isSeparator ())
++            {
++              entries.append (QJsonObject {{"separator", true}});
++            }
++          else if (action->isCheckable ())
++            {
++              auto text = action->text ();
++              text.replace ("&&", "\x01").remove ('&').replace ('\x01', '&');
++              entries.append (QJsonObject {{"id", action->objectName ()}, {"text", text}
++                  , {"checked", action->isChecked ()}, {"enabled", action->isEnabled ()}});
++            }
++        }
++    }
++  return entries;
++}
++
++// Set, never toggled blindly: a repeated request changes nothing.
++void WebBridge::setFilter (QString const& name, bool checked)
++{
++  auto const menu = filtersMenu ();
++  if (!menu) return;
++  for (auto * action : menu->actions ())
++    {
++      if (action->objectName () == name && action->isCheckable () && action->isVisible ()
++          && action->isEnabled () && action->isChecked () != checked)
++        {
++          action->trigger ();
++        }
++    }
++}
++
++QString WebBridge::saveDirectory () const
++{
++  auto const otherwise = QStandardPaths::writableLocation (QStandardPaths::DataLocation) + "/save";
++  return settings_->value ("Configuration/SaveDir", otherwise).toString ();
++}
++
++// The newest recordings in the save directory and the folders in it.
++QStringList WebBridge::recordings () const
++{
++  QDir const top {saveDirectory ()};
++  QList<QFileInfo> files = top.entryInfoList ({"*.wav"}, QDir::Files);
++  for (auto const& folder : top.entryList (QDir::Dirs | QDir::NoDotAndDotDot))
++    {
++      files += QDir {top.filePath (folder)}.entryInfoList ({"*.wav"}, QDir::Files);
++    }
++  std::sort (files.begin (), files.end (), [] (QFileInfo const& a, QFileInfo const& b) {
++      return a.lastModified () > b.lastModified ();
++    });
++  QStringList names;
++  for (auto const& file : files.mid (0, 50)) names << top.relativeFilePath (file.filePath ());
++  return names;
++}
++
++QJsonObject WebBridge::fileMenu () const
++{
++  QJsonArray entries;
++  auto const menu = window_ ? window_->findChild<QMenu *> ("menuFile") : nullptr;
++  if (menu)
++    {
++      for (auto * action : menu->actions ())
++        {
++          if (!action->isVisible ()) continue;
++          if (action->isSeparator ())
++            {
++              entries.append (QJsonObject {{"separator", true}});
++              continue;
++            }
++          bool allowed {false};
++          for (auto name : FILE_ACTIONS) allowed = allowed || action->objectName () == name;
++          auto text = action->text ();
++          text.replace ("&&", "\x01").remove ('&').replace ('\x01', '&');
++          allowed = allowed || action->objectName () == "actionSettings";    // see 15
++          entries.append (QJsonObject {{"id", action->objectName ()}, {"text", text}
++              , {"allowed", allowed}, {"enabled", action->isEnabled ()}});
++        }
++    }
++  return {{"entries", entries}, {"recordings", QJsonArray::fromStringList (recordings ())}};
++}
++
++// Choose a File menu entry, and answer the dialog it opens. The web page has
++// already asked the user to confirm anything that deletes.
++void WebBridge::useFileMenu (QString const& name, QString const& recording)
++{
++  bool allowed {false};
++  for (auto known : FILE_ACTIONS) allowed = allowed || name == known;
++  auto const action = window_ && allowed ? window_->findChild<QAction *> (name) : nullptr;
++  if (!action || !action->isVisible () || !action->isEnabled ()) return;
++  if (qApp->activeModalWidget ()) return;       // another dialog is waiting
++  // these leave receiving and playing recordings does not belong in a transmission
++  if (name.startsWith ("actionOpen") || name.startsWith ("actionDecode"))
++    {
++      if (transmitControlOn ()) return;
++    }
++  if (name == "actionOpen")
++    {
++      // only a listed recording, never any other path
++      if (!recordings ().contains (recording)) return;
++      auto const path = QDir {saveDirectory ()}.absoluteFilePath (recording);
++      QTimer::singleShot (300, this, [path] {
++          auto * dialog = qobject_cast<QFileDialog *> (qApp->activeModalWidget ());
++          if (!dialog) return;
++          // Written into the name field: selectFile() only works once the
++          // dialog has read the folder.
++          auto * field = dialog->findChild<QLineEdit *> ("fileNameEdit");
++          if (field) field->setText (path);
++          auto const chosen = dialog->selectedFiles ();
++          // Only a file that is still there: for a missing one the dialog opens a
++          // message box that nobody can see, and waits.
++          if (field && QFileInfo {path}.isFile ()
++              && chosen.size () == 1 && QFileInfo {chosen.first ()} == QFileInfo {path})
++            {
++              QMetaObject::invokeMethod (dialog, "accept");
++            }
++          if (dialog->isVisible ()) dialog->reject ();    // never leave it waiting
++        });
++    }
++  else
++    {
++      QTimer::singleShot (300, this, [] {
++          auto * box = qobject_cast<QMessageBox *> (qApp->activeModalWidget ());
++          auto const erase = QCoreApplication::translate ("MainWindow", "Confirm Erase");
++          auto const remove = QCoreApplication::translate ("MainWindow", "Confirm Delete");
++          if (box && (box->text () == erase || box->text () == remove)
++              && box->button (QMessageBox::Yes))
++            {
++              box->button (QMessageBox::Yes)->click ();
++            }
++        });
++    }
++  action->trigger ();           // returns once any dialog is answered
++  reportSoon ();
++}
++
++void WebBridge::useSettings (QJsonObject const& request)
++{
++  auto const verb = request.value ("verb").toString ();
++  if (verb == "open")
++    {
++      auto const action = window_ ? window_->findChild<QAction *> ("actionSettings") : nullptr;
++      if (action && action->isEnabled () && !qApp->activeModalWidget () && !transmitControlOn ())
++        {
++          action->trigger ();       // returns when the window is closed
++        }
++    }
++  else if (verb == "rig")
++    {
++      if (auto * box = rigErrorBox ()) box->button (QMessageBox::Ok)->click ();   // opens Settings
++    }
++  else
++    {
++      WebSettings::use (request);
++    }
++  reportSoon ();
++}
++
++#include "moc_webbridge.cpp"
+diff --git a/widgets/webbridge.h b/widgets/webbridge.h
+new file mode 100644
+index 0000000..c243e94
+--- /dev/null
++++ b/widgets/webbridge.h
+@@ -0,0 +1,153 @@
++// -*- Mode: C++ -*-
++#ifndef WEBBRIDGE_H
++#define WEBBRIDGE_H
++
++// Web interface: everything WSJT-X does for the web server, kept out of the
++// other source files. It finds widgets by their object names and uses them the
++// way the operator would; a name missing after an upgrade is reported at start.
++//
++// Messages are NetworkMessage::Extension datagrams, accepted from and sent to
++// the configured UDP server only. Body: quint8 version (1), quint8 subtype,
++// then the subtype's fields:
++//   In  1 Waterfall request: quint32 seconds (0 stops)
++//   Out 2 Waterfall row: double start Hz, double Hz per pixel, bytes RGB,
++//         bytes spectrum, utf8 label
++//   In  3 Set a graph control: utf8 name, qint32 value. Names rxFreq and txFreq
++//         pick a frequency like a click on the waterfall.
++//   Out 4 Graph controls: utf8 JSON, sent with each request and change
++//   In  5 Press a main window button: utf8 object name
++//   Out 6 Main window state: utf8 JSON, sent like the graph controls
++//   In  7 Choose a band list entry: qint32 row
++//   In  8 Set a main window checkbox or toggle button: utf8 object name, bool
++//   Out 10 Signal meter: quint8 bar, quint8 peak, quint8 reading (dB), quint32
++//         bar colour 0xRRGGBB
++//   In  11 Close the Log QSO dialog: bool accept, utf8 JSON edited fields
++//   In  12 Choose an entry of the "CQ:" list: qint32 row
++//   In  13 Use the Configurations menu: utf8 configuration (its menu title),
++//         utf8 action "switch", "clone", "rename" or "delete", utf8 new name
++//   In  14 Use the File menu: utf8 action object name, utf8 recording to open
++//         (relative to the save directory; empty for other actions)
++//   In  15 Use the Settings window: utf8 JSON {"verb": "open", "rig" (answer OK
++//         to the rig error box), "tab", "set", "answer", "ok" or "cancel", ...}.
++//         Its contents are part of the main window state.
++//   Out 16 A change of Band Activity or Rx Frequency (widgets/weblists.h)
++//   In  17 Send both lists again
++//   In  18 Double click a line: utf8 JSON (widgets/weblists.h)
++//   In  19 Tick or clear a Filters menu entry: utf8 action object name, bool.
++//         The menu is part of the main window state.
++//   In  20 Step a mode setting (spin box) like its arrows: utf8 object name,
++//         qint32 steps. The settings the mode shows are in the main window state.
++//   Out 21 Period progress bar, when it changes: qint32 value, qint32 maximum,
++//         utf8 text, quint32 chunk colour 0xRRGGBB (0: the usual one)
++//   In  22 Write a Tx message: utf8 object name (tx1 to tx6), utf8 text
++//   In  23 Double click a Tx button or "Next" mark: utf8 object name
++//   In  24 Set a number: utf8 object name, qint32 value. A band hopping
++//         frequency (kHz) or the power slider, outAttenuation (0.1 dB below full)
++// Nothing is sent unless the server asked within the last seconds (subtype 1).
++
++#include <QByteArray>
++#include <QDeadlineTimer>
++#include <QList>
++#include <QObject>
++#include <QPointer>
++#include <QQueue>
++#include <QString>
++#include <QStringList>
++#include <QTimer>
++
++class MessageClient;
++class WideGraph;
++class WebLists;
++class CPlotter;
++class MeterWidget;
++class QAbstractButton;
++class QDialog;
++class QJsonArray;
++class QJsonObject;
++class QMenu;
++class QMainWindow;
++class QMessageBox;
++class QSlider;
++class QProgressBar;
++class QSettings;
++
++class WebBridge final
++  : public QObject
++{
++  Q_OBJECT
++
++public:
++  WebBridge (QMainWindow * window, WideGraph * graph, QDialog * log_dialog, MessageClient *
++             , QSettings *);
++
++  ~WebBridge ();
++
++protected:
++  bool eventFilter (QObject *, QEvent *) override;
++
++private:
++  template<typename T> T * main (char const * name) const;    // a main window widget
++  template<typename Writer> void send (quint8 subtype, Writer);
++  void receive (QByteArray const& body);
++  void checkNames () const;
++  void reportMain ();
++  void reportGraph ();
++  void reportSoon ();
++  void reportMeter ();
++  void reportProgress ();
++
++  QList<QAbstractButton *> bandButtons () const;
++  QList<QAbstractButton *> actions () const;
++  QList<QAbstractButton *> checks () const;
++  QMessageBox * rigErrorBox () const;
++  QByteArray mainState () const;
++  QSlider * powerSlider () const;
++  QJsonObject power () const;
++  QJsonArray modeControls () const;
++  void step (QString const& name, int steps);
++  void write (QString const& name, QString const& text);
++  void doubleClick (QString const& name);
++  void setNumber (QString const& name, int value);
++  bool isModeControl (QObject const *) const;
++  QByteArray graphState () const;
++  QByteArray logState () const;
++
++  void press (QString const& name);
++  void check (QString const& name, bool checked);
++  void chooseBand (int row);
++  void chooseCQ (int row);
++  void setGraph (QString const& name, int value);
++  void answerLog (bool accept, QByteArray const& fields);
++  QMenu * configMenu () const;
++  bool keepsWeb (QString const& name) const;
++  bool transmitControlOn () const;
++  QJsonArray configurations () const;
++  void configure (QString const& name, QString const& action, QString const& new_name);
++  QMenu * filtersMenu () const;
++  QJsonArray filters () const;
++  void setFilter (QString const& name, bool checked);
++  QString saveDirectory () const;
++  QStringList recordings () const;
++  QJsonObject fileMenu () const;
++  void useFileMenu (QString const& action, QString const& recording);
++  void useSettings (QJsonObject const& request);
++
++  QPointer<QMainWindow> window_;
++  QPointer<WideGraph> graph_;
++  QPointer<CPlotter> plot_;
++  QPointer<QDialog> log_;
++  QPointer<MessageClient> client_;
++  QSettings * settings_;
++  QPointer<MeterWidget> meter_;
++  QPointer<QProgressBar> progress_;
++  QByteArray progress_sent_;     // what it showed last
++  QDeadlineTimer wanted_ {0};     // the server's request, already expired
++  QTimer soon_;                   // one report for a burst of changes
++  WebLists * lists_ {nullptr};
++  QTimer save_;                   // saves shortly after a graph change
++  QQueue<int> levels_;            // the meter's recent values, for its peak
++  quint32 colour_ {0x55aa55};
++  bool reading_meter_ {false};
++};
++
++#endif
+diff --git a/widgets/weblists.cpp b/widgets/weblists.cpp
+new file mode 100644
+index 0000000..3754027
+--- /dev/null
++++ b/widgets/weblists.cpp
+@@ -0,0 +1,220 @@
++#include "weblists.h"
++
++#include <QDateTime>
++#include <QJsonArray>
++#include <QJsonDocument>
++#include <QTextBlock>
++#include <QTextDocument>
++
++#include "widgets/displaytext.h"
++
++namespace
++{
++  constexpr int PIECE {30000};  // bytes of lines in one datagram
++
++  QString colour (QBrush const& brush)
++  {
++    return Qt::NoBrush == brush.style () ? QString {} : brush.color ().name ();
++  }
++
++  // One line with its colours: "b" for the line, "f" if all of it has one text
++  // colour, otherwise "s", a run for each change.
++  QByteArray line (QTextBlock const& block)
++  {
++    QJsonObject result {{"t", block.text ()}};
++    auto const background = colour (block.blockFormat ().background ());
++    if (!background.isEmpty ()) result["b"] = background;
++    QJsonArray runs;
++    bool plain {true};
++    for (auto part = block.begin (); !part.atEnd (); ++part)
++      {
++        auto const fragment = part.fragment ();
++        if (!fragment.isValid ()) continue;
++        auto const format = fragment.charFormat ();
++        auto const text = colour (format.foreground ());
++        auto const behind = colour (format.background ());
++        bool const bold = format.fontWeight () > QFont::Normal;
++        QJsonArray run {fragment.length (), text, behind, bold};
++        if (!runs.isEmpty ())
++          {
++            auto last = runs.last ().toArray ();
++            if (last[1] == run[1] && last[2] == run[2] && last[3] == run[3])
++              {
++                last[0] = last[0].toInt () + fragment.length ();
++                runs.replace (runs.size () - 1, last);
++                continue;
++              }
++          }
++        plain = plain && behind.isEmpty () && !bold;
++        runs.append (run);
++      }
++    if (1 == runs.size () && plain)
++      {
++        auto const text = runs[0].toArray ()[1].toString ();
++        if (!text.isEmpty ()) result["f"] = text;
++      }
++    else if (!runs.isEmpty ())
++      {
++        result["s"] = runs;
++      }
++    return QJsonDocument {result}.toJson (QJsonDocument::Compact);
++  }
++
++  // An empty document still has one empty block: that is no line.
++  int lineCount (QTextDocument const * document)
++  {
++    return 1 == document->blockCount () && document->firstBlock ().text ().isEmpty ()
++      ? 0 : document->blockCount ();
++  }
++}
++
++WebLists::WebLists (DisplayText * band, DisplayText * rx
++                    , std::function<void (QByteArray const&)> send, QObject * parent)
++  : QObject {parent}
++  , send_ {std::move (send)}
++  , epoch_ {quint32 (QDateTime::currentMSecsSinceEpoch ())}
++{
++  lists_[0].window = band;
++  lists_[1].window = rx;
++  soon_.setSingleShot (true);
++  connect (&soon_, &QTimer::timeout, this, &WebLists::sync);
++  connect (&pace_, &QTimer::timeout, this, &WebLists::sendNext);
++  for (int which = 0; which < 2; ++which)
++    {
++      auto * const window = lists_[which].window.data ();
++      if (!window) continue;
++      connect (window->document (), &QTextDocument::contentsChange, this
++               , [this, which] (int position, int, int) {
++          auto& list = lists_[which];
++          if (!list.window) return;
++          auto const block = list.window->document ()->findBlock (position);
++          int const from = block.isValid () ? block.blockNumber () : 0;
++          if (list.changed_from < 0 || from < list.changed_from) list.changed_from = from;
++          if (active_ && !soon_.isActive ()) soon_.start (100);
++        });
++    }
++}
++
++void WebLists::resend ()
++{
++  active_ = true;
++  ++epoch_;
++  queue_.clear ();
++  for (int which = 0; which < 2; ++which)
++    {
++      auto& list = lists_[which];
++      if (!list.window) continue;
++      auto const document = list.window->document ();
++      list.sent.clear ();
++      list.rev = 0;
++      list.changed_from = -1;
++      auto block = document->firstBlock ();
++      for (int i = 0; i < lineCount (document); ++i, block = block.next ()) list.sent << line (block);
++      splice (which, 0, 0, list.sent, true);
++    }
++}
++
++void WebLists::stop ()
++{
++  active_ = false;
++  queue_.clear ();
++}
++
++void WebLists::sync ()
++{
++  if (!active_) return;
++  for (int which = 0; which < 2; ++which)
++    {
++      auto& list = lists_[which];
++      if (!list.window || list.changed_from < 0) continue;
++      auto const document = list.window->document ();
++      int const count = lineCount (document);
++      int const keep = qMin (list.changed_from, qMin (count, list.sent.size ()));
++      list.changed_from = -1;
++      auto now = list.sent.mid (0, keep);
++      auto block = document->findBlockByNumber (keep);
++      for (int i = keep; i < count; ++i, block = block.next ()) now << line (block);
++
++      auto& old = list.sent;
++      // a full window drops its oldest lines as new ones arrive
++      if (old.size () && now.size () && old.first () != now.first ())
++        {
++          int const dropped = old.indexOf (now.first ());
++          if (dropped > 0 && dropped <= 200)
++            {
++              splice (which, 0, dropped, {}, false);
++              old.remove (0, dropped);
++            }
++        }
++      int head {0};
++      while (head < old.size () && head < now.size () && old[head] == now[head]) ++head;
++      int tail {0};
++      while (tail < old.size () - head && tail < now.size () - head
++             && old[old.size () - 1 - tail] == now[now.size () - 1 - tail]) ++tail;
++      if (head != old.size () || head != now.size ())
++        {
++          splice (which, head, old.size () - head - tail
++                  , now.mid (head, now.size () - head - tail), false);
++        }
++      old = now;
++    }
++}
++
++void WebLists::splice (int which, int at, int remove, QVector<QByteArray> const& lines, bool reset)
++{
++  int next {0};
++  do
++    {
++      QByteArray body;
++      int const first = next;
++      while (next < lines.size () && (next == first || body.size () + lines[next].size () < PIECE))
++        {
++          if (next > first) body += ',';
++          body += lines[next++];
++        }
++      auto message = QJsonDocument {QJsonObject {
++          {"list", which}, {"epoch", double (epoch_)}, {"rev", double (++lists_[which].rev)}
++          , {"reset", reset && !first}, {"at", at + first}, {"remove", first ? 0 : remove}}}
++        .toJson (QJsonDocument::Compact);
++      message.chop (1);         // the lines are JSON already
++      queue_.enqueue (message + ",\"lines\":[" + body + "]}");
++    }
++  while (next < lines.size ());
++  if (!pace_.isActive ())
++    {
++      pace_.start (5);
++      sendNext ();
++    }
++}
++
++void WebLists::sendNext ()
++{
++  if (queue_.isEmpty ()) pace_.stop ();
++  else send_ (queue_.dequeue ());
++}
++
++void WebLists::doubleClick (QJsonObject const& request)
++{
++  int const which = request.value ("list").toInt (-1);
++  if (which < 0 || which > 1 || !lists_[which].window) return;
++  auto * const window = lists_[which].window.data ();
++  int const index = request.value ("index").toInt (-1);
++  auto const text = request.value ("text").toString ();
++  auto const document = window->document ();
++  auto block = document->findBlockByNumber (index);
++  if (!block.isValid () || block.text () != text)
++    {
++      // the list moved on while the request travelled: take the same line
++      block = document->lastBlock ();
++      while (block.isValid () && block.text () != text) block = block.previous ();
++    }
++  if (!block.isValid () || text.isEmpty ()) return;
++  window->setTextCursor (QTextCursor {block});
++  Qt::KeyboardModifiers keys;
++  if (request.value ("ctrl").toBool ()) keys |= Qt::ControlModifier;
++  if (request.value ("shift").toBool ()) keys |= Qt::ShiftModifier;
++  if (request.value ("alt").toBool ()) keys |= Qt::AltModifier;
++  Q_EMIT window->selectCallsign (keys);
++}
++
++#include "moc_weblists.cpp"
+diff --git a/widgets/weblists.h b/widgets/weblists.h
+new file mode 100644
+index 0000000..b4b1d06
+--- /dev/null
++++ b/widgets/weblists.h
+@@ -0,0 +1,63 @@
++// -*- Mode: C++ -*-
++#ifndef WEBLISTS_H
++#define WEBLISTS_H
++
++// Web interface: the Band Activity and Rx Frequency windows, sent as they are.
++// Whatever changes them (decodes, settings, highlighting, erasing) reaches the web
++// page, because their text is what is read, with its colours.
++//
++// Each message is a splice of one list, as UTF-8 JSON:
++//   {"list": 0 or 1, "epoch": n, "rev": n, "reset": bool, "at": line,
++//    "remove": count, "lines": [{"t": text, "b": colour, "f": colour,
++//    "s": [[length, colour, background, bold], ...]}, ...]}
++// "reset" replaces the whole list and starts a new run of revisions; a long list
++// follows as further splices. A receiver that misses a revision asks again.
++
++#include <QByteArray>
++#include <QJsonObject>
++#include <QObject>
++#include <QPointer>
++#include <QQueue>
++#include <QTimer>
++#include <QVector>
++#include <functional>
++
++class DisplayText;
++
++class WebLists final
++  : public QObject
++{
++  Q_OBJECT
++
++public:
++  WebLists (DisplayText * band, DisplayText * rx, std::function<void (QByteArray const&)> send
++            , QObject * parent);
++
++  void resend ();               // everything again, from the start
++  void stop ();                 // nobody is listening
++  // {"list", "index", "text", "ctrl", "shift", "alt"}: double click that line
++  void doubleClick (QJsonObject const&);
++
++private:
++  struct List
++  {
++    QPointer<DisplayText> window;
++    QVector<QByteArray> sent;   // the lines the receiver has, as JSON
++    int changed_from {0};       // first line that may differ; -1: none
++    quint32 rev {0};
++  };
++
++  void sync ();
++  void splice (int which, int at, int remove, QVector<QByteArray> const& lines, bool reset);
++  void sendNext ();
++
++  List lists_[2];
++  std::function<void (QByteArray const&)> send_;
++  bool active_ {false};
++  quint32 epoch_;
++  QTimer soon_;                 // one look for a burst of changes
++  QTimer pace_;                 // a long list goes out a piece at a time
++  QQueue<QByteArray> queue_;
++};
++
++#endif
+diff --git a/widgets/websettings.cpp b/widgets/websettings.cpp
+new file mode 100644
+index 0000000..a8dd829
+--- /dev/null
++++ b/widgets/websettings.cpp
+@@ -0,0 +1,414 @@
++#include "websettings.h"
++
++#include <algorithm>
++
++#include <QAbstractItemView>
++#include <QApplication>
++#include <QCheckBox>
++#include <QComboBox>
++#include <QDialog>
++#include <QDialogButtonBox>
++#include <QDoubleSpinBox>
++#include <QGroupBox>
++#include <QJsonArray>
++#include <QLabel>
++#include <QLineEdit>
++#include <QListView>
++#include <QAction>
++#include <QMessageBox>
++#include <QPushButton>
++#include <QRadioButton>
++#include <QSlider>
++#include <QSpinBox>
++#include <QTabWidget>
++#include <QTextDocument>
++
++namespace
++{
++  // The one list the web can edit: decode highlighting, with its order of priority.
++  char const * const HIGHLIGHT {"DecodeHighlightingListView"};
++  // Push buttons the web may press; each asks before it acts.
++  char const * const BUTTONS[] = {
++    "reset_highlighting_to_defaults_push_button", "reset_highlighting_to_defaults2_push_button"};
++
++  bool pressable (QWidget const * widget)
++  {
++    for (auto name : BUTTONS) if (widget->objectName () == name) return true;
++    return false;
++  }
++
++  QString plain (QString text)
++  {
++    if (Qt::mightBeRichText (text))
++      {
++        QTextDocument document;
++        document.setHtml (text);
++        text = document.toPlainText ();
++      }
++    // remove the "&" that marks a keyboard shortcut, keep "&&"
++    return text.replace ("&&", "\x01").remove ('&').replace ('\x01', '&');
++  }
++
++  // Why the web may not change a widget; empty if it may.
++  QString locked (QWidget const * widget)
++  {
++    auto const name = widget->objectName ();
++    // these carry the web interface itself
++    if (name.startsWith ("udp_") || name == "accept_udp_requests_check_box")
++      {
++        return "The web page needs this setting";
++      }
++    // passwords and keys never leave this machine, hidden on screen or not
++    auto const edit = qobject_cast<QLineEdit const *> (widget);
++    if (edit && edit->echoMode () != QLineEdit::Normal) return "Secret";
++    for (auto const * part : {"passwd", "password", "apikey", "api_key", "otpseed"})
++      {
++        if (name.contains (part, Qt::CaseInsensitive)) return "Secret";
++      }
++    if (name.isEmpty () || name.startsWith ("qt_")) return "Only in WSJT-X";
++    return {};
++  }
++
++  bool leaf (QWidget const * w)
++  {
++    return qobject_cast<QGroupBox const *> (w) || qobject_cast<QAbstractButton const *> (w)
++      || qobject_cast<QLabel const *> (w) || qobject_cast<QComboBox const *> (w)
++      || qobject_cast<QAbstractSpinBox const *> (w) || qobject_cast<QLineEdit const *> (w)
++      || qobject_cast<QSlider const *> (w) || qobject_cast<QAbstractItemView const *> (w);
++  }
++
++  // The controls directly in a page or group box, looking through plain containers.
++  void collect (QWidget const * parent, QList<QWidget *>& found)
++  {
++    for (auto * child : parent->findChildren<QWidget *> (QString {}, Qt::FindDirectChildrenOnly))
++      {
++        if (child->isHidden () || child->isWindow ()) continue;
++        if (leaf (child)) found << child;
++        else collect (child, found);
++      }
++  }
++
++  QJsonArray rows (QWidget const * parent, QWidget const * page);
++
++  QJsonObject describe (QWidget * w, QWidget const * page)
++  {
++    QJsonObject item {{"id", w->objectName ()}, {"on", w->isEnabled ()}};
++    auto const why = locked (w);
++    if (auto * group = qobject_cast<QGroupBox *> (w))
++      {
++        item["k"] = "group";
++        item["text"] = plain (group->title ());
++        item["checkable"] = group->isCheckable ();
++        item["value"] = group->isChecked ();
++        item["rows"] = rows (group, page);
++      }
++    else if (auto * button = qobject_cast<QAbstractButton *> (w))
++      {
++        bool const radio = qobject_cast<QRadioButton *> (w);
++        item["k"] = radio ? "radio" : qobject_cast<QCheckBox *> (w) ? "check" : "button";
++        item["text"] = plain (button->text ());
++        item["value"] = button->isChecked ();
++        item["press"] = pressable (button);
++      }
++    else if (auto * label = qobject_cast<QLabel *> (w))
++      {
++        item["k"] = "label";
++        item["text"] = plain (label->text ());
++      }
++    else if (auto * combo = qobject_cast<QComboBox *> (w))
++      {
++        QJsonArray options;
++        for (int i = 0; i < qMin (combo->count (), 600); ++i) options.append (combo->itemText (i));
++        item["k"] = "combo";
++        item["options"] = options;
++        item["value"] = combo->currentIndex ();
++        item["editable"] = combo->isEditable ();
++        item["text"] = combo->currentText ();
++      }
++    else if (auto * spin = qobject_cast<QSpinBox *> (w))
++      {
++        item["k"] = "number";
++        item["value"] = spin->value ();
++        item["min"] = spin->minimum ();
++        item["max"] = spin->maximum ();
++        item["step"] = spin->singleStep ();
++        item["before"] = spin->prefix ();
++        item["after"] = spin->suffix ();
++      }
++    else if (auto * real = qobject_cast<QDoubleSpinBox *> (w))
++      {
++        item["k"] = "number";
++        item["value"] = real->value ();
++        item["min"] = real->minimum ();
++        item["max"] = real->maximum ();
++        item["step"] = "any";
++        item["before"] = real->prefix ();
++        item["after"] = real->suffix ();
++      }
++    else if (auto * edit = qobject_cast<QLineEdit *> (w))
++      {
++        item["k"] = "text";
++        item["value"] = why == "Secret" ? QString {} : edit->text ();
++        item["hint"] = edit->placeholderText ();
++      }
++    else if (auto * slider = qobject_cast<QSlider *> (w))
++      {
++        item["k"] = "number";
++        item["value"] = slider->value ();
++        item["min"] = slider->minimum ();
++        item["max"] = slider->maximum ();
++        item["step"] = slider->singleStep ();
++      }
++    else if (w->inherits (HIGHLIGHT))
++      {
++        auto const model = static_cast<QListView *> (w)->model ();
++        auto colour = [] (QVariant const& brush) {
++          return brush.isValid () ? brush.value<QBrush> ().color ().name () : QString {};
++        };
++        QJsonArray entries;
++        for (int row = 0; model && row < model->rowCount (); ++row)
++          {
++            auto const index = model->index (row, 0);
++            entries.append (QJsonObject {
++                {"text", index.data (Qt::DisplayRole).toString ()}
++                , {"checked", Qt::Checked == index.data (Qt::CheckStateRole).toInt ()}
++                , {"fg", colour (index.data (Qt::ForegroundRole))}
++                , {"bg", colour (index.data (Qt::BackgroundRole))}});
++          }
++        item["k"] = "highlight";
++        item["entries"] = entries;
++      }
++    else
++      {
++        item["k"] = "note";
++        item["text"] = "List or table: only in WSJT-X";
++      }
++    if (!why.isEmpty () && "label" != item["k"].toString () && "group" != item["k"].toString ())
++      {
++        item["locked"] = why;
++      }
++    return item;
++  }
++
++  // The controls as rows, top to bottom and left to right, as the window shows them.
++  QJsonArray rows (QWidget const * parent, QWidget const * page)
++  {
++    QList<QWidget *> found;
++    collect (parent, found);
++    auto middle = [page] (QWidget const * w) {return w->mapTo (page, QPoint {0, w->height () / 2});};
++    std::stable_sort (found.begin (), found.end (), [&] (QWidget * a, QWidget * b) {
++        return middle (a).y () < middle (b).y ();
++      });
++    QJsonArray result;
++    for (int first = 0; first < found.size ();)
++      {
++        int last = first + 1;
++        while (last < found.size () && middle (found[last]).y () - middle (found[first]).y () <= 10) ++last;
++        auto line = found.mid (first, last - first);
++        std::stable_sort (line.begin (), line.end (), [&] (QWidget * a, QWidget * b) {
++            return middle (a).x () < middle (b).x ();
++          });
++        QJsonArray items;
++        for (auto * w : line) items.append (describe (w, page));
++        result.append (items);
++        first = last;
++      }
++    return result;
++  }
++
++  // {"row", "item": its text, "action", "value"} on the highlighting list
++  void highlight (QListView * view, QJsonObject const& request)
++  {
++    auto const model = view->model ();
++    int const row = request.value ("row").toInt (-1);
++    if (!model || row < 0 || row >= model->rowCount ()) return;
++    auto const index = model->index (row, 0);
++    // the row the user saw, not whatever moved there meanwhile
++    if (index.data (Qt::DisplayRole).toString () != request.value ("item").toString ()) return;
++    auto const action = request.value ("action").toString ();
++    auto const value = request.value ("value");
++    if (action == "check")
++      {
++        model->setData (index, value.toBool () ? Qt::Checked : Qt::Unchecked, Qt::CheckStateRole);
++      }
++    else if (action == "fg" || action == "bg")
++      {
++        QColor const colour {value.toString ()};
++        if (!value.toString ().isEmpty () && !colour.isValid ()) return;
++        model->setData (index, colour.isValid () ? QBrush {colour} : QBrush {}
++                        , action == "fg" ? Qt::ForegroundRole : Qt::BackgroundRole);
++      }
++    else if (action == "up" || action == "down")
++      {
++        // as dragging it: taken out and put back one place further
++        int const to = row + (action == "up" ? -1 : 1);
++        if (to < 0 || to >= model->rowCount ()) return;
++        auto const data = model->itemData (index);
++        model->removeRows (row, 1);
++        model->insertRows (to, 1);
++        model->setItemData (model->index (to, 0), data);
++      }
++    else if (action == "default")
++      {
++        // the list's own menu entry
++        view->setCurrentIndex (index);
++        auto const wanted = QCoreApplication::translate (HIGHLIGHT, "&Reset this item to defaults");
++        for (auto * entry : view->actions ())
++          {
++            if (entry->text () == wanted) entry->trigger ();
++          }
++      }
++  }
++
++  // A message box in front of the Settings window.
++  QMessageBox * message ()
++  {
++    return WebSettings::dialog () ? qobject_cast<QMessageBox *> (qApp->activeModalWidget ()) : nullptr;
++  }
++
++  void set (QWidget * w, QJsonValue const& value)
++  {
++    if (auto * group = qobject_cast<QGroupBox *> (w))
++      {
++        if (group->isCheckable () && group->isChecked () != value.toBool ())
++          {
++            group->setChecked (value.toBool ());
++            QMetaObject::invokeMethod (group, "clicked", Q_ARG (bool, value.toBool ()));
++          }
++      }
++    else if (auto * radio = qobject_cast<QRadioButton *> (w))
++      {
++        if (value.toBool () && !radio->isChecked ()) radio->click ();
++      }
++    else if (auto * box = qobject_cast<QCheckBox *> (w))
++      {
++        if (box->isChecked () != value.toBool ()) box->click ();
++      }
++    else if (auto * combo = qobject_cast<QComboBox *> (w))
++      {
++        if (value.isDouble ())
++          {
++            int const index = value.toInt (-1);
++            if (index < 0 || index >= combo->count ()) return;
++            combo->setCurrentIndex (index);
++            QMetaObject::invokeMethod (combo, "activated", Q_ARG (int, index));
++          }
++        else if (value.isString () && combo->isEditable ())
++          {
++            combo->setCurrentText (value.toString ());
++            if (combo->lineEdit ()) QMetaObject::invokeMethod (combo->lineEdit (), "editingFinished");
++          }
++      }
++    else if (auto * spin = qobject_cast<QSpinBox *> (w))
++      {
++        if (value.isDouble ()) spin->setValue (value.toInt (spin->value ()));
++      }
++    else if (auto * real = qobject_cast<QDoubleSpinBox *> (w))
++      {
++        if (value.isDouble ()) real->setValue (value.toDouble ());
++      }
++    else if (auto * slider = qobject_cast<QSlider *> (w))
++      {
++        if (value.isDouble ()) slider->setValue (value.toInt (slider->value ()));
++      }
++    else if (auto * edit = qobject_cast<QLineEdit *> (w))
++      {
++        if (!value.isString ()) return;
++        auto text = value.toString ();
++        // without a call sign WSJT-X starts in this window
++        if (edit->objectName () == "callsign_line_edit" && text.trimmed ().isEmpty ()) return;
++        if (auto const * validator = edit->validator ())
++          {
++            int position = text.size ();
++            if (QValidator::Invalid == validator->validate (text, position)) return;
++          }
++        edit->setText (text);
++        QMetaObject::invokeMethod (edit, "textEdited", Q_ARG (QString, text));
++        QMetaObject::invokeMethod (edit, "editingFinished");
++      }
++  }
++}
++
++QDialog * WebSettings::dialog ()
++{
++  for (auto * widget : qApp->topLevelWidgets ())
++    {
++      if (widget->isVisible () && widget->objectName () == "configuration_dialog")
++        {
++          return qobject_cast<QDialog *> (widget);
++        }
++    }
++  return nullptr;
++}
++
++QJsonObject WebSettings::state ()
++{
++  auto * const window = dialog ();
++  auto * const tabs = window ? window->findChild<QTabWidget *> ("configuration_tabs") : nullptr;
++  if (!tabs || !tabs->currentWidget ()) return {};
++  QJsonArray names;
++  for (int i = 0; i < tabs->count (); ++i) names.append (plain (tabs->tabText (i)));
++  auto * const page = tabs->currentWidget ();
++  QJsonObject result {{"tabs", names}, {"tab", tabs->currentIndex ()}, {"rows", rows (page, page)}};
++  if (auto * box = message ())
++    {
++      QJsonArray buttons;
++      for (auto * button : box->buttons ()) buttons.append (plain (button->text ()));
++      result["message"] = QJsonObject {{"title", box->windowTitle ()}, {"text", plain (box->text ())}
++          , {"info", plain (box->informativeText ())}, {"buttons", buttons}};
++    }
++  return result;
++}
++
++void WebSettings::use (QJsonObject const& request)
++{
++  auto * const window = dialog ();
++  auto * const tabs = window ? window->findChild<QTabWidget *> ("configuration_tabs") : nullptr;
++  if (!tabs) return;
++  auto const verb = request.value ("verb").toString ();
++  if (auto * box = message ())
++    {
++      // nothing else until it is answered, as in WSJT-X
++      auto const buttons = box->buttons ();
++      int const index = request.value ("index").toInt (-1);
++      if (verb == "answer" && index >= 0 && index < buttons.size ()) buttons[index]->click ();
++      return;
++    }
++  if (verb == "tab")
++    {
++      int const index = request.value ("index").toInt (-1);
++      if (index >= 0 && index < tabs->count ()) tabs->setCurrentIndex (index);
++    }
++  else if (verb == "set")
++    {
++      auto const name = request.value ("name").toString ();
++      auto * const widget = name.isEmpty () ? nullptr : tabs->currentWidget ()->findChild<QWidget *> (name);
++      if (widget && widget->isEnabled () && !widget->isHidden () && locked (widget).isEmpty ())
++        {
++          set (widget, request.value ("value"));
++        }
++    }
++  else if (verb == "highlight")
++    {
++      for (auto * view : tabs->currentWidget ()->findChildren<QListView *> ())
++        {
++          if (view->inherits (HIGHLIGHT) && view->isEnabled ()) highlight (view, request);
++        }
++    }
++  else if (verb == "press")
++    {
++      auto const name = request.value ("name").toString ();
++      auto * const button = tabs->currentWidget ()->findChild<QPushButton *> (name);
++      if (button && pressable (button) && button->isEnabled () && !button->isHidden ())
++        {
++          button->click ();       // returns once its question is answered
++        }
++    }
++  else if (verb == "ok" || verb == "cancel")
++    {
++      auto * const box = window->findChild<QDialogButtonBox *> ();
++      auto * const button = box ? box->button (verb == "ok" ? QDialogButtonBox::Ok
++                                               : QDialogButtonBox::Cancel) : nullptr;
++      if (button) button->click ();     // returns once any message is answered
++    }
++}
+diff --git a/widgets/websettings.h b/widgets/websettings.h
+new file mode 100644
+index 0000000..382ee0c
+--- /dev/null
++++ b/widgets/websettings.h
+@@ -0,0 +1,26 @@
++// -*- Mode: C++ -*-
++#ifndef WEBSETTINGS_H
++#define WEBSETTINGS_H
++
++// Web interface: the Settings window, described tab by tab from its widgets so
++// the web page can draw it, and operated the way a user would. Nothing here knows
++// what a setting means.
++
++#include <QJsonObject>
++
++class QDialog;
++
++namespace WebSettings
++{
++  // The Settings window, or nullptr while it is not open.
++  QDialog * dialog ();
++
++  // {} while closed; else tabs, the current tab's rows, and any message box
++  // waiting for an answer.
++  QJsonObject state ();
++
++  // {"verb": "tab" | "set" | "highlight" | "press" | "ok" | "cancel" | "answer", ...}
++  void use (QJsonObject const& request);
++}
++
++#endif

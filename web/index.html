@@ -1,0 +1,306 @@
+<!doctype html>
+<!-- Layout follows widgets/mainwindow.ui and widgets/widegraph.ui of WSJT-X 3.0.2. -->
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>WSJT-X Web</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="/static/gui.css">
+  <link rel="stylesheet" href="/static/modern.css" id="modern">
+</head>
+<body class="loading">
+<div id="app">
+  <div class="titlebar">WSJT-X <span id="version"></span> &nbsp; web interface
+    <span class="tools"><button id="look" type="button">Classic look</button><button id="uicfg" type="button" aria-haspopup="dialog" aria-expanded="false">UI cfg</button><a href="/debug">Debug</a></span>
+    <div id="uicfg-panel" role="dialog" aria-label="Page look" hidden></div>
+  </div>
+
+  <nav class="menubar"><button type="button" id="file-menu" aria-haspopup="true" aria-expanded="false" disabled>File</button><button type="button" id="config-menu" aria-haspopup="true" aria-expanded="false" disabled>Configurations</button><span>View</span><button type="button" id="filters-menu" aria-haspopup="true" aria-expanded="false" disabled>Filters</button><span>Mode</span><span>Decode</span><span>Save</span><span>Tools</span><span>Help</span><div id="file-list" class="dropdown" role="menu" hidden></div><div id="config-list" class="dropdown" role="menu" hidden></div><div id="filters-list" class="dropdown" role="menu" hidden></div></nav>
+
+  <div class="widegraph">
+    <div class="scale"><input type="checkbox" checked disabled title="Controls">
+      <b id="rx-mark" hidden title="Rx"></b><b id="tx-mark" hidden title="Tx"></b></div>
+    <div class="plot">
+      <canvas id="fall" width="1060" height="210" aria-label="Waterfall" hidden></canvas>
+      <span id="plot-note">Waiting for the waterfall (needs the patched WSJT-X)</span>
+      <span id="fast-note" hidden>MSK144 uses the WSJT-X Fast Graph, which the web page does not show</span>
+    </div>
+    <canvas id="spectrum" width="1060" height="60" aria-label="Spectrum" hidden></canvas>
+    <div class="toggles">
+      <button id="graph-toggle" type="button" aria-expanded="false" aria-controls="graph-controls">Waterfall settings</button>
+      <button type="button" id="tune-toggle" aria-expanded="false" aria-controls="tune">Tune</button>
+    </div>
+    <div class="pick">
+      <div id="tune" hidden>
+        <div class="tune-row rx"><b>Rx</b><button type="button" data-control data-tune="rx" data-by="-50" aria-label="Rx -50 Hz" disabled>&minus;50</button><button type="button" data-control data-tune="rx" data-by="-1" aria-label="Rx -1 Hz" disabled>&minus;1</button><input type="number" id="tune-rx" data-control inputmode="numeric" min="0" max="5000" aria-label="Rx frequency in Hz" disabled><button type="button" data-control data-tune="rx" data-by="1" aria-label="Rx +1 Hz" disabled>+1</button><button type="button" data-control data-tune="rx" data-by="50" aria-label="Rx +50 Hz" disabled>+50</button></div>
+        <canvas class="zoom" data-zoom="rx" height="84" aria-label="Zoomed waterfall around Rx: tap or slide to set"></canvas>
+        <div class="tune-row tx"><b>Tx</b><button type="button" data-control data-tune="tx" data-by="-50" aria-label="Tx -50 Hz" disabled>&minus;50</button><button type="button" data-control data-tune="tx" data-by="-1" aria-label="Tx -1 Hz" disabled>&minus;1</button><input type="number" id="tune-tx" data-control inputmode="numeric" min="0" max="5000" aria-label="Tx frequency in Hz" disabled><button type="button" data-control data-tune="tx" data-by="1" aria-label="Tx +1 Hz" disabled>+1</button><button type="button" data-control data-tune="tx" data-by="50" aria-label="Tx +50 Hz" disabled>+50</button></div>
+        <canvas class="zoom" data-zoom="tx" height="84" aria-label="Zoomed waterfall around Tx: tap or slide to set"></canvas>
+        <div class="quick">
+          <button type="button" id="tx-from-rx" data-control disabled>Tx = Rx</button>
+          <button type="button" id="rx-from-tx" data-control disabled>Rx = Tx</button>
+        </div>
+        <div class="drag-sets" role="group" aria-label="A tap or drag on the waterfall sets">
+          <span>Drag sets</span>
+          <button type="button" data-pick="rx" aria-pressed="true">Rx</button>
+          <button type="button" data-pick="tx" aria-pressed="false">Tx</button>
+          <button type="button" data-pick="both" aria-pressed="false">Both</button>
+        </div>
+      </div>
+    </div>
+    <div class="graph-controls" id="graph-controls">
+      <div class="col">
+        <label class="item"><input type="checkbox" data-graph="bars" disabled>Bars</label>
+        <label class="item"><input type="checkbox" data-graph="freq" disabled>Freq</label>
+      </div>
+      <div class="col">
+        <div class="spin item"><span>Bins/Pixel</span><button type="button" class="step" data-for="binsPerPixel" data-step="-1" aria-label="Bins/Pixel down" disabled>&minus;</button><input type="number" data-graph="binsPerPixel" aria-label="Bins/Pixel" inputmode="numeric" step="1" disabled><button type="button" class="step" data-for="binsPerPixel" data-step="1" aria-label="Bins/Pixel up" disabled>+</button></div>
+        <div class="spin item"><span>Split</span><button type="button" class="step" data-for="split" data-step="-100" aria-label="Split down" disabled>&minus;</button><input type="number" data-graph="split" aria-label="Split" inputmode="numeric" step="1" disabled><button type="button" class="step" data-for="split" data-step="100" aria-label="Split up" disabled>+</button></div>
+        <label class="item row">Time stamp<select data-graph="timestamp" aria-label="Time stamp" disabled></select></label>
+      </div>
+      <div class="col">
+        <div class="spin item"><span>Start</span><button type="button" class="step" data-for="start" data-step="-100" aria-label="Start down" disabled>&minus;</button><input type="number" data-graph="start" aria-label="Start" inputmode="numeric" step="1" disabled><button type="button" class="step" data-for="start" data-step="100" aria-label="Start up" disabled>+</button></div>
+        <div class="spin item"><span>N Avg</span><button type="button" class="step" data-for="nAvg" data-step="-1" aria-label="N Avg down" disabled>&minus;</button><input type="number" data-graph="nAvg" aria-label="N Avg" inputmode="numeric" step="1" disabled><button type="button" class="step" data-for="nAvg" data-step="1" aria-label="N Avg up" disabled>+</button></div>
+      </div>
+      <div class="col sep">
+        <div class="row">Palette<button disabled title="Use WSJT-X to design a palette">Adjust...</button></div>
+        <div class="item row"><select data-graph="palette" aria-label="Palette" disabled></select></div>
+      </div>
+      <div class="col sep">
+        <div class="row"><label class="item"><input type="checkbox" data-graph="flatten" disabled>Flatten</label><label class="item"><input type="checkbox" data-graph="refSpec" disabled>Ref Spec</label></div>
+        <div class="item row"><select data-graph="spectrum" aria-label="Spectrum data" disabled></select></div>
+      </div>
+      <div class="col">
+        <label class="item range" data-label="Waterfall gain" title="Waterfall gain"><input type="range" data-graph="waterfallGain" aria-label="Waterfall gain" disabled></label>
+        <div class="spin item pair"><span>Waterfall gain</span><button type="button" class="step" data-for="waterfallGain" data-step="-1" aria-label="Waterfall gain down" disabled>&minus;</button><input type="number" data-graph="waterfallGain" aria-label="Waterfall gain" inputmode="numeric" step="1" disabled><button type="button" class="step" data-for="waterfallGain" data-step="1" aria-label="Waterfall gain up" disabled>+</button></div>
+        <label class="item range" data-label="Spectrum gain" title="Spectrum gain"><input type="range" data-graph="spectrumGain" aria-label="Spectrum gain" disabled></label>
+        <div class="spin item pair"><span>Spectrum gain</span><button type="button" class="step" data-for="spectrumGain" data-step="-1" aria-label="Spectrum gain down" disabled>&minus;</button><input type="number" data-graph="spectrumGain" aria-label="Spectrum gain" inputmode="numeric" step="1" disabled><button type="button" class="step" data-for="spectrumGain" data-step="1" aria-label="Spectrum gain up" disabled>+</button></div>
+      </div>
+      <div class="col">
+        <label class="item range" data-label="Waterfall zero" title="Waterfall zero"><input type="range" data-graph="waterfallZero" aria-label="Waterfall zero" disabled></label>
+        <div class="spin item pair"><span>Waterfall zero</span><button type="button" class="step" data-for="waterfallZero" data-step="-1" aria-label="Waterfall zero down" disabled>&minus;</button><input type="number" data-graph="waterfallZero" aria-label="Waterfall zero" inputmode="numeric" step="1" disabled><button type="button" class="step" data-for="waterfallZero" data-step="1" aria-label="Waterfall zero up" disabled>+</button></div>
+        <label class="item range" data-label="Spectrum zero" title="Spectrum zero"><input type="range" data-graph="spectrumZero" aria-label="Spectrum zero" disabled></label>
+        <div class="spin item pair"><span>Spectrum zero</span><button type="button" class="step" data-for="spectrumZero" data-step="-1" aria-label="Spectrum zero down" disabled>&minus;</button><input type="number" data-graph="spectrumZero" aria-label="Spectrum zero" inputmode="numeric" step="1" disabled><button type="button" class="step" data-for="spectrumZero" data-step="1" aria-label="Spectrum zero up" disabled>+</button></div>
+      </div>
+      <div class="col">
+        <div class="spin item"><span>Spec %</span><button type="button" class="step" data-for="specPercent" data-step="-5" aria-label="Spec % down" disabled>&minus;</button><input type="number" data-graph="specPercent" aria-label="Spec %" inputmode="numeric" step="1" disabled><button type="button" class="step" data-for="specPercent" data-step="5" aria-label="Spec % up" disabled>+</button></div>
+        <div class="spin item"><span>Smooth</span><button type="button" class="step" data-for="smooth" data-step="-1" aria-label="Smooth down" disabled>&minus;</button><input type="number" data-graph="smooth" aria-label="Smooth" inputmode="numeric" step="1" disabled><button type="button" class="step" data-for="smooth" data-step="1" aria-label="Smooth up" disabled>+</button></div>
+      </div>
+    </div>
+  </div>
+
+  <div class="lists">
+      <section>
+        <div class="title">Band Activity</div>
+        <div class="headings">  UTC   dB   DT Freq    Message</div>
+        <div id="band" class="decodes"></div>
+      </section>
+      <section>
+        <div class="title">Rx Frequency</div>
+        <div class="headings">  UTC   dB   DT Freq    Message</div>
+        <div id="rx" class="decodes"></div>
+        <div class="progress strip" role="progressbar" aria-label="Period" aria-valuemin="0"><i></i></div>
+      </section>
+  </div>
+
+  <div class="bands" id="bands"><button disabled>160</button><button disabled>80</button><button disabled>60</button><button disabled>40</button><button disabled>30</button><button disabled>20</button><button disabled>17</button><button disabled>15</button><button disabled>12</button><button disabled>10</button><button disabled>6</button><button disabled>2</button><button disabled>70</button></div>
+  <div class="buttons">
+    <label><input type="checkbox" disabled data-check="cbCQonly">CQ only</label><label><input type="checkbox" disabled data-check="cbBypass">BP</label>
+    <button disabled data-action="logQSOButton">Log <u>Q</u>SO</button><button disabled data-action="stopButton"><u>S</u>top</button><button disabled data-action="monitorButton"><u>M</u>onitor</button>
+    <button disabled id="erase" data-control><u>E</u>rase</button><button disabled data-action="DecodeButton"><u>D</u>ecode</button>
+    <button disabled id="enable-tx" data-action="autoButton">E<u>n</u>able Tx</button><button disabled id="halt" data-control><u>H</u>alt Tx</button><button disabled data-action="tuneButton"><u>T</u>une</button>
+  </div>
+
+  <div class="modebar" id="modebar" role="group" aria-label="Mode settings" hidden></div>
+
+  <div class="controls">
+    <div class="block left">
+      <div class="combo band" style="left:11px;top:15px;width:91px;height:22px"><span id="band-name"></span><select id="band-list" aria-label="Band and frequency" disabled></select></div>
+      <button type="button" class="lamp" disabled data-action="readFreq" aria-label="Radio status" style="left:109px;top:15px;width:21px;height:21px"></button>
+      <div id="frequency" class="dial" style="left:137px;top:8px;width:147px;height:35px">&ndash;</div>
+      <div class="meter" id="meter" role="meter" aria-label="Receive level in dB" aria-valuemin="0" aria-valuemax="90" style="left:11px;top:57px;width:60px;height:184px"><u id="meter-bar"></u><s id="meter-peak" hidden></s><i style="left:24px;top:24px">80</i><i style="left:24px;top:56px">60</i><i style="left:24px;top:87px">40</i><i style="left:24px;top:118px">20</i><i style="left:24px;top:146px">0</i><b style="left:8px;top:162px" id="meter-db">&ndash; dB</b></div>
+      <button disabled id="m-H" class="mode" style="left:78px;top:61px;width:54px;height:18px">H</button>
+      <button disabled data-action="ft8Button" id="m-FT8" class="mode" style="left:78px;top:92px;width:54px;height:18px">FT8</button>
+      <button disabled data-action="ft4Button" id="m-FT4" class="mode" style="left:78px;top:123px;width:54px;height:18px">FT4</button>
+      <button disabled data-action="msk144Button" id="m-MSK144" class="mode" style="left:78px;top:154px;width:54px;height:18px">MSK</button>
+      <button disabled data-action="q65Button" id="m-Q65" class="mode" style="left:78px;top:185px;width:54px;height:18px">Q65</button>
+      <button disabled data-action="jt65Button" id="m-JT65" class="mode" style="left:78px;top:216px;width:54px;height:18px">JT65</button>
+      <div class="dxlabel" style="left:137px;top:58px;width:84px;height:26px">DX Call</div><div class="dxlabel" style="left:226px;top:58px;width:58px;height:26px">DX Grid</div>
+      <input id="dx_call" class="field" data-control disabled maxlength="13" aria-label="DX call" autocomplete="off" style="left:137px;top:90px;width:84px;height:22px"><input id="dx_grid" class="field" data-control disabled maxlength="6" aria-label="DX grid" autocomplete="off" style="left:227px;top:90px;width:57px;height:22px">
+      <button disabled  style="left:137px;top:139px;width:47px;height:23px"><u>L</u>ookup</button>
+      <button disabled  style="left:187px;top:139px;width:47px;height:23px">Add</button>
+      <button disabled  style="left:237px;top:139px;width:47px;height:23px">Ignore</button>
+      <div class="utc" style="left:137px;top:177px;width:147px;height:61px"><div id="date"></div><div id="clock"></div></div>
+      <label style="left:290px;top:3px"><input type="checkbox" disabled data-check="txFirstCheckBox">Tx even/1st</label>
+      <label style="left:400px;top:3px"><input type="checkbox" disabled data-check="cbHoldTxFreq">Hold Tx Freq</label>
+      <div class="spin" style="left:290px;top:29px;width:103px;height:21px"><span id="tx_df">Tx &ndash;</span></div>
+      <button disabled  style="left:298px;top:57px;width:36px;height:22px">&#9650;</button>
+      <button disabled  style="left:348px;top:57px;width:36px;height:22px">&#9660;</button>
+      <div class="spin" style="left:290px;top:87px;width:103px;height:21px"><span id="rx_df">Rx &ndash;</span></div>
+      <div class="spin" style="left:290px;top:116px;width:103px;height:21px"><span id="report">Report</span></div>
+      <label style="left:290px;top:147px"><input type="checkbox" disabled data-check="cbAutoSeq">Auto Seq</label>
+      <div class="combo band" id="cq-box" style="left:394px;top:144px;width:105px;height:22px"><span id="cq-name">CQ: None</span><select id="cq-list" aria-label="Answering our CQ" disabled></select></div>
+    </div>
+    <div class="block right">
+      <div class="pane" style="left:26px;top:2px;width:310px;height:240px"></div>
+      <div class="tab on" role="tab" tabindex="0" aria-selected="true" data-tab="tab1" style="left:3px;top:3px;width:24px;height:31px">1</div>
+      <div class="tab unused" title="Fox mode: only in WSJT-X" style="left:3px;top:35px;width:24px;height:31px">2</div>
+      <div class="tab" role="tab" tabindex="0" aria-selected="false" data-tab="tab3" style="left:3px;top:67px;width:24px;height:31px">3</div>
+      <div id="tab1">
+      <button disabled data-control id="generate" style="left:39px;top:23px;width:183px;height:22px">Generate Std Msgs</button>
+      <span style="left:230px;top:26px">Next</span><span style="left:281px;top:26px">Now</span>
+      <input id="tx1" class="field" disabled maxlength="37" aria-label="Tx 1 message" autocomplete="off" style="left:39px;top:53px;width:183px;height:22px">
+      <input type="radio" name="next" disabled data-action="txrb1" aria-label="Next: Tx 1" style="left:239px;top:57px">
+      <button disabled data-action="txb1" style="left:265px;top:53px;width:57px;height:22px">Tx <u>1</u></button>
+      <input id="tx2" class="field" disabled maxlength="37" aria-label="Tx 2 message" autocomplete="off" style="left:39px;top:82px;width:183px;height:22px">
+      <input type="radio" name="next" disabled data-action="txrb2" aria-label="Next: Tx 2" style="left:239px;top:86px">
+      <button disabled data-action="txb2" style="left:265px;top:82px;width:57px;height:22px">Tx <u>2</u></button>
+      <input id="tx3" class="field" disabled maxlength="37" aria-label="Tx 3 message" autocomplete="off" style="left:39px;top:111px;width:183px;height:22px">
+      <input type="radio" name="next" disabled data-action="txrb3" aria-label="Next: Tx 3" style="left:239px;top:115px">
+      <button disabled data-action="txb3" style="left:265px;top:111px;width:57px;height:22px">Tx <u>3</u></button>
+      <input id="tx4" class="field" disabled maxlength="37" aria-label="Tx 4 message" autocomplete="off" style="left:39px;top:140px;width:183px;height:22px">
+      <input type="radio" name="next" disabled data-action="txrb4" aria-label="Next: Tx 4" style="left:239px;top:144px">
+      <button disabled data-action="txb4" style="left:265px;top:140px;width:57px;height:22px">Tx <u>4</u></button>
+      <input id="tx5" class="field" disabled maxlength="37" placeholder="free text" aria-label="Free text" autocomplete="off" style="left:39px;top:169px;width:183px;height:22px">
+      <div class="macros" style="left:204px;top:170px;width:17px;height:20px">&#9662;<select id="tx5-list" aria-label="Saved Tx 5 messages" disabled></select></div>
+      <input type="radio" name="next" disabled data-action="txrb5" aria-label="Next: Tx 5" style="left:239px;top:173px">
+      <button disabled data-action="txb5" style="left:265px;top:169px;width:57px;height:22px">Tx <u>5</u></button>
+      <input id="tx6" class="field" disabled maxlength="37" aria-label="Tx 6 message" autocomplete="off" style="left:39px;top:198px;width:183px;height:22px">
+      <input type="radio" name="next" disabled data-action="txrb6" aria-label="Next: Tx 6" style="left:239px;top:202px">
+      <button disabled data-action="txb6" style="left:265px;top:198px;width:57px;height:22px">Tx <u>6</u></button>
+      </div>
+      <div id="tab3" class="hopping" style="left:31px;top:8px;width:300px;height:230px" hidden>
+        <label style="grid-area:1/1"><input type="checkbox" disabled data-check="cb160m">160m</label>
+        <label style="grid-area:1/2"><input type="checkbox" disabled data-check="cb15m">15m</label>
+        <label style="grid-area:2/1"><input type="checkbox" disabled data-check="cb80m">80m</label>
+        <label style="grid-area:2/2"><input type="checkbox" disabled data-check="cb12m">12m</label>
+        <label style="grid-area:3/1"><input type="checkbox" disabled data-check="cb60m">60m</label>
+        <label style="grid-area:3/2"><input type="checkbox" disabled data-check="cb10m">10m</label>
+        <label style="grid-area:4/1"><input type="checkbox" disabled data-check="cb40m">40m</label>
+        <label style="grid-area:4/2"><input type="checkbox" disabled data-check="cb6m">6m</label>
+        <label style="grid-area:5/1"><input type="checkbox" disabled data-check="cb30m">30m</label>
+        <label style="grid-area:5/2"><input type="checkbox" disabled data-check="cb4m">4m</label>
+        <label style="grid-area:6/1"><input type="checkbox" disabled data-check="cb20m">20m</label>
+        <label style="grid-area:6/2"><input type="checkbox" disabled data-check="cb2m">2m</label>
+        <label style="grid-area:7/1"><input type="checkbox" disabled data-check="cb17m">17m</label>
+        <label style="grid-area:7/2"><input type="checkbox" disabled data-check="cb70cm">70cm</label>
+        <label style="grid-area:1/3"><input type="checkbox" disabled data-check="cb80mFT4">80m FT4</label>
+        <label style="grid-area:2/3"><input type="checkbox" disabled data-check="cb40mFT4">40m FT4</label>
+        <label style="grid-area:3/3"><input type="checkbox" disabled data-check="cb30mFT4">30m FT4</label>
+        <label style="grid-area:4/3"><input type="checkbox" disabled data-check="cb20mFT4">20m FT4</label>
+        <label style="grid-area:5/3"><input type="checkbox" disabled data-check="cb17mFT4">17m FT4</label>
+        <label style="grid-area:6/3"><input type="checkbox" disabled data-check="cb15mFT4">15m FT4</label>
+        <label style="grid-area:7/3"><input type="checkbox" disabled data-check="cb12mFT4">12m FT4</label>
+        <label style="grid-area:8/3"><input type="checkbox" disabled data-check="cb10mFT4">10m FT4</label>
+        <label style="grid-area:9/3"><input type="checkbox" disabled data-check="cb2mMSK">2m MSK</label>
+        <button type="button" id="band-hopping" aria-pressed="false" disabled style="grid-area:8/1/9/3">Band Hopping</button>
+        <label class="qrg" style="grid-area:1/4"><input type="checkbox" disabled data-check="cbQRG1" aria-label="Own frequency 1"><input type="number" id="sbQRG1" min="0" max="99999999" inputmode="numeric" aria-label="Own frequency 1 in kHz" disabled></label>
+        <label class="qrg" style="grid-area:2/4"><input type="checkbox" disabled data-check="cbQRG2" aria-label="Own frequency 2"><input type="number" id="sbQRG2" min="0" max="99999999" inputmode="numeric" aria-label="Own frequency 2 in kHz" disabled></label>
+        <label class="qrg" style="grid-area:3/4"><input type="checkbox" disabled data-check="cbQRG3" aria-label="Own frequency 3"><input type="number" id="sbQRG3" min="0" max="99999999" inputmode="numeric" aria-label="Own frequency 3 in kHz" disabled></label>
+        <label class="qrg" style="grid-area:5/4"><input type="checkbox" disabled data-check="cbQRG4" aria-label="Own frequency 4"><input type="number" id="sbQRG4" min="0" max="99999999" inputmode="numeric" aria-label="Own frequency 4 in kHz" disabled></label>
+        <label class="qrg" style="grid-area:6/4"><input type="checkbox" disabled data-check="cbQRG5" aria-label="Own frequency 5"><input type="number" id="sbQRG5" min="0" max="99999999" inputmode="numeric" aria-label="Own frequency 5 in kHz" disabled></label>
+        <label class="qrg" style="grid-area:7/4"><input type="checkbox" disabled data-check="cbQRG6" aria-label="Own frequency 6"><input type="number" id="sbQRG6" min="0" max="99999999" inputmode="numeric" aria-label="Own frequency 6 in kHz" disabled></label>
+        <label class="qrg" style="grid-area:8/4"><input type="checkbox" disabled data-check="cbQRG7" aria-label="Own frequency 7"><input type="number" id="sbQRG7" min="0" max="99999999" inputmode="numeric" aria-label="Own frequency 7 in kHz" disabled></label>
+        <label class="qrg" style="grid-area:9/4"><input type="checkbox" disabled data-check="cbQRG8" aria-label="Own frequency 8"><input type="number" id="sbQRG8" min="0" max="99999999" inputmode="numeric" aria-label="Own frequency 8 in kHz" disabled></label>
+      </div>
+      <span style="left:342px;top:18px">Pwr</span>
+      <input type="range" id="pwr" min="0" max="450" step="1" value="450" aria-label="Transmit power (digital gain)" disabled style="left:344px;top:50px;width:24px;height:162px">
+      <output id="pwr-level" for="pwr" style="left:337px;top:214px;width:38px">&ndash;<br>dB</output>
+    </div>
+  </div>
+
+  <div id="notice" role="status" hidden></div>
+
+  <footer class="statusbar">
+    <span id="state"></span>
+    <span id="mode"></span>
+    <span id="traffic" title="Page data received and sent, before compression"></span>
+    <span id="link">Connecting&hellip;</span>
+    <div class="progress wide" id="progress" role="progressbar" aria-label="Period" aria-valuemin="0"><i></i><span></span></div>
+    <span id="watchdog" hidden>Tx watchdog</span>
+    <button id="log-toggle" title="QSOs in the WSJT-X log file">Logged QSOs: <b id="log-count">0</b></button>
+  </footer>
+
+  <div id="log" hidden>
+    <div class="log-bar">
+      <input type="search" id="log-search" placeholder="Search: call, grid, band, mode, date" aria-label="Search logged QSOs" maxlength="100" autocomplete="off" autocapitalize="off" spellcheck="false">
+      <span id="log-found" role="status"></span>
+      <button type="button" id="log-download" disabled>Download ADI</button>
+    </div>
+    <div id="log-scroll">
+      <table><thead><tr><th><input type="checkbox" id="log-all" aria-label="Select all found QSOs"></th><th>Time off</th><th>Call</th><th>Grid</th><th>Band</th><th>Mode</th><th>Sent</th><th>Rcvd</th></tr></thead>
+      <tbody id="logged"></tbody></table>
+      <button type="button" id="log-older" hidden></button>
+    </div>
+  </div>
+</div>
+<div id="log-dialog" hidden>
+  <form role="dialog" aria-modal="true" aria-label="Log QSO">
+    <h2>Log QSO</h2>
+    <div class="fields">
+      <label>Call<input name="call" maxlength="100" autocomplete="off"></label>
+      <label>Grid<input name="grid" maxlength="100" autocomplete="off"></label>
+      <label>Rpt Sent<input name="sent" maxlength="100" autocomplete="off"></label>
+      <label>Rpt Rcvd<input name="rcvd" maxlength="100" autocomplete="off"></label>
+      <label>Mode<input name="mode" maxlength="100" autocomplete="off" readonly tabindex="-1"></label>
+      <label>Band<input name="band" maxlength="100" autocomplete="off" readonly tabindex="-1"></label>
+      <label>Start (UTC)<input name="start" maxlength="100" autocomplete="off" readonly tabindex="-1"></label>
+      <label>End (UTC)<input name="end" maxlength="100" autocomplete="off" readonly tabindex="-1"></label>
+      <label>Name<input name="name" maxlength="100" autocomplete="off"></label>
+      <label>Tx power<input name="txPower" maxlength="100" autocomplete="off"></label>
+      <label class="wide">Comments<input name="comments" maxlength="100" autocomplete="off"></label>
+    </div>
+    <div class="answer"><button type="submit">OK</button><button type="button" id="log-cancel">Cancel</button></div>
+  </form>
+</div>
+<div id="settings-dialog" hidden>
+  <div class="box" role="dialog" aria-modal="true" aria-label="Settings">
+    <h2>Settings</h2>
+    <div id="settings-tabs" role="tablist"></div>
+    <div id="settings-page"></div>
+    <div id="settings-message" role="alertdialog" hidden>
+      <div><h3></h3><p></p><p></p><div class="answer"></div></div>
+    </div>
+    <div class="answer"><button type="button" id="settings-ok">OK</button><button type="button" id="settings-cancel">Cancel</button></div>
+  </div>
+</div>
+<div id="rig-dialog" hidden>
+  <div class="box" role="alertdialog" aria-modal="true" aria-labelledby="rig-text">
+    <h2 id="rig-text"></h2>
+    <p id="rig-question"></p>
+    <pre id="rig-details" hidden></pre>
+    <div class="answer">
+      <button type="button" id="rig-ok" title="Open Settings">OK</button>
+      <button type="button" id="rig-retry">Retry</button>
+      <button type="button" disabled title="Configurations are only in WSJT-X">Configurations...</button>
+      <button type="button" id="rig-more" aria-expanded="false">Show Details...</button>
+      <button type="button" disabled title="Would close WSJT-X">Cancel</button>
+    </div>
+    <div class="answer"><button type="button" id="rig-hide">Hide (the radio lamp shows it again)</button></div>
+  </div>
+</div>
+<script src="/static/common.js"></script>
+<script src="/static/waterfall.js"></script>
+<script src="/static/lists.js"></script>
+<script src="/static/graph.js"></script>
+<script src="/static/tune.js"></script>
+<script src="/static/bands.js"></script>
+<script src="/static/modebar.js"></script>
+<script src="/static/txtabs.js"></script>
+<script src="/static/power.js"></script>
+<script src="/static/meter.js"></script>
+<script src="/static/progress.js"></script>
+<script src="/static/logqso.js"></script>
+<script src="/static/rigerror.js"></script>
+<script src="/static/menu.js"></script>
+<script src="/static/filemenu.js"></script>
+<script src="/static/configs.js"></script>
+<script src="/static/filtersmenu.js"></script>
+<script src="/static/settings.js"></script>
+<script src="/static/loglist.js"></script>
+<script src="/static/app.js"></script>
+<script src="/static/look.js"></script>
+<script src="/static/uicfg.js"></script>
+</body>
+</html>
